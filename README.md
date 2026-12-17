@@ -14,7 +14,7 @@
 
 ## 启动和验证
 
-使用 Node.js 24.16 或以上，运行 `npm ci`。用 `npm run typecheck` 和 `npm test` 检查类型并运行磁盘及网络测试。
+使用 Node.js 24.16 或以上，运行 `npm ci`。用 `npm run typecheck` 和 `npm test` 检查类型并运行磁盘及网络测试。只部署网关和 ACP 时可用 `npm ci --omit=dev --omit=optional`。完整测试与类型检查需要默认安装。缺少 Claude SDK 时，只有启动对应会话才返回 `sdk_missing`。
 
 用环境变量 `AGORA_ACCESS` 提供凭证到权限的 JSON 映射。下面两个占位符须替换成不同的私有随机令牌，避免把实际凭证写进仓库。
 
@@ -163,7 +163,7 @@ node agent/contact.ts send_message '{"to":"B","content":"你好","request_id":"g
 
 ### 启动与连接
 
-管理接口通过本机 Unix Socket 工作，使用 HTTP 请求和持续的事件流。默认数据目录为项目下的 `.agora/`。可用 `AGORA_HOME` 指定同一个私有目录，要求属于当前用户、仅本人可访问，且含 `/app.sock` 的绝对路径不超过 103 字节。每个数据目录只运行一个后台。能访问该套接字的程序可控制所有会话，请仅交给受信的本机程序使用。
+管理接口通过本机 Unix Socket 工作，使用 HTTP 请求和持续的事件流。默认数据目录为项目下的 `.agora/`。可用 `AGORA_HOME` 指定同一个私有目录，要求属于当前用户、仅本人可访问。套接字路径上限为 103 个 UTF-8 字节。数据目录太长时，在后台和管理 CLI 同时设置 `AGORA_SOCKET` 为较短的绝对路径，父目录须已存在且仅本人可访问。嵌入服务可传 `socketPath`。自定义路径发生冲突会报错，异常退出留下套接字时需由管理者确认旧服务已停再清理。使用 `node application/api.ts --help` 可离线查看参数。每个数据目录只运行一个后台。能访问该套接字的程序可控制所有会话，请仅交给受信的本机程序使用。
 
 `AGORA_INSTANCES` 是后台启动时提供的实例配置，键为 `instance_id`。不配置时可启动空后台。下面的示例要求本机已安装并登录要使用的 Agent，`codex-acp` 可从 PATH 执行，也可将 `command` 设为绝对路径。
 
@@ -189,8 +189,10 @@ npm run --silent app -- stop '{"session_id":"B"}'
 
 - `open` 登记固定的会话绑定，`list` 列出运行库中全部会话，`status` 接受 `session_id`。只有加入通信的会话出现在其他成员的 `discover` 里。使用 `configure` 修改部分设置，传 `title: null` 恢复无标题。已加入的会话将标题提供给通信发现。
 - `auto_start` 只控制后台启动时的行为。手动启动后保持运行，手动停止保留设置及通信成员资格。关闭 `join_communication` 会退出通信。切换加入状态需要重新加载 MCP 工具，空闲且可恢复时后台自动重连，忙碌或不支持恢复时会明确报错。改标题不需要重连。
-- `watch` 推送初始快照和逐行 JSON 事件。`changed` 指示重新读取对应会话的状态，`received` 含消息 ID、序号和补收标记。使用 `read` 并传入 `session_id` 与 `message_id` 查询收件正文。离线成员的信件保存在网关，启动时先补收再实时订阅。应用的游标只记录收件进度，查询、补收和流式片段均不授权执行。
-- `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，`allow_communication: true` 仅放行本次调用中该会话的通信工具入口。Claude SDK 在加入通信时按会话挂载工具。两条路径都要通过实际动作和目标检查。其他本机工具权限由外部 Agent 自己管理。
+- `watch` 推送初始快照和逐行 JSON 事件。`changed` 的 `reason` 区分 `opened`、`settings`、`connection`、`disconnected`、`inbox_closed`、`execution_started`、`execution_finished` 和 `recovered`。状态由 `status` 查询，执行开始和结束分开通知，重复提交和未变更的设置不重复推送。`received` 含消息 ID、序号和补收标记。使用 `read` 并传入 `session_id` 与 `message_id` 查询收件正文。离线成员的信件保存在网关，启动时先补收再实时订阅。应用的游标只记录收件进度，查询、补收和流式片段均不授权执行。
+- `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，`allow_communication: true` 仅放行本次调用中该会话的通信工具入口。Claude SDK 在加入通信时按会话挂载工具。两条路径都要通过实际动作和目标检查。ACP 的本机工具由外部 Agent 及其权限配置管理。
+- Claude SDK 内置工具默认关闭。实例可以在 `native_tools` 列出 `Read`、`Glob`、`Grep`、`Write`、`Edit`、`Bash` 的子集。管理 CLI 还要为每次 `run` 设置 `allow_native_tools`，例如 `["Read"]`。仅两边都列出的名字可用，通信授权不授予文件和命令权限。嵌入时用 `app.run` 的 `approve` 根据当前会话、执行编号、工具和具体参数逐次审批。宿主未批准、审批异常或请求被取消都拒绝执行。自建适配器使用 `nativeTools`。SDK 的 MCP 预授权与此分开。
+- 工具名授权没有限定目录、文件和命令内容。特别是 `Bash` 能执行本机命令，仅可在受信环境显式开启。需要限制文件或命令范围时，配合系统隔离与按参数审批。
 - 管理 CLI 的 `describe` 接受 `instance_id`，返回实例声明的能力。`status` 接受 `session_id`，返回当前连接协商的 `resume` 与 `actions`。列表不包含模型选项。控制默认关闭。在受信后台设置 `AGORA_ALLOW_CONTROL=1` 或嵌入时提供 `allowControl`。示例为 `node application/api.ts control '{"session_id":"A","run_id":"change-1","control":"model","value":"模型选项"}'`。从会话的可用值中选取模型。原生压缩用 `"control":"compact"` 并省略 `value`。命令体的 `action` 留给管理接口路由。两种操作均登记执行编号、遵守会话互斥，且只在收到完成回执时退出 0。
 - 设置 `AGORA_RUN_TIMEOUT_MS` 或 `startApplication({…, runTimeoutMs})` 调整普通执行时限，单次 `run` 传 `timeout_ms` 覆盖。取值 1 到 2147483647 毫秒，默认 120000，不影响预热握手。管理端可传本次输入的 `attachments` 数组，每项为 `{name, uri}`。原生接入不支持时返回 `unsupported_attachments`。不会在消息之间转移附件。
 - `stream: true` 配合 `include_activity: true` 可在预览中接收 `tool`、`permission`、`usage` 事件。活动出现前先送出缓存文本，最终正文保持原样。事件不带工具参数，供调用方决定展示方式。
@@ -226,4 +228,4 @@ npm run --silent app -- stop '{"session_id":"B"}'
 
 `node --test --test-reporter=spec application/tools.live.ts` 会调用真实的 Codex 和 Claude，检查搜索、回复及 Claude SDK 上下文计数，需要登录，可能产生费用。
 
-`npm test` 包含独立后台进程的回归测试。显式执行 `npm run test:application:live` 会通过已登录的 Codex 调用在线模型，创建三个原生会话、验证互发和跨进程恢复。可设置 `CODEX_ACP` 和 `CODEX_PATH` 指定桥接程序与 Codex 可执行文件。测试清理临时应用数据，原生会话历史由 Codex 自行维护。
+`npm test` 包含独立后台进程的回归测试。显式执行 `npm run test:application:live` 会通过已登录的 Codex 调用在线模型，创建三个原生会话、验证互发和跨进程恢复。可设置 `CODEX_ACP` 和 `CODEX_PATH` 指定桥接程序与 Codex 可执行文件。测试清理临时应用数据，原生会话历史由 Codex 自行维护。显式执行 `node --test --test-reporter=spec application/controls.live.ts` 会调用在线 Codex 和 Claude，验证活动、控制、指定临时文件的审批、执行去重和恢复。

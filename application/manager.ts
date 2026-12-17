@@ -9,7 +9,9 @@ import type { applicationAccess } from "./access.ts";
 type Chat = Awaited<ReturnType<typeof startCommunication>>;
 type Member = ReturnType<Chat["join"]>;
 type Inbox = Awaited<ReturnType<Member["listen"]>>;
-type Event = { type: "changed"; session_id: string } |
+type Change = "opened" | "settings" | "connection" | "disconnected" | "inbox_closed" |
+  "execution_started" | "execution_finished" | "recovered";
+type Event = { type: "changed"; session_id: string; reason: Change } |
   { type: "received"; session_id: string; id: string; seq: number; replay: boolean };
 
 export function reason(error: unknown) {
@@ -31,7 +33,7 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       catch { observers.delete(observer); }
     }
   }
-  function changed(session_id: string) { emit({ type: "changed", session_id }); }
+  function changed(session_id: string, reason: Change) { emit({ type: "changed", session_id, reason }); }
 
   function describe(row: Omit<ReturnType<AgentRuntime["listStatuses"]>[number], "created_at">, preferences: SettingsRow) {
     const { session_id: id, agent, instance_id, adapter, connected, state } = row;
@@ -91,7 +93,7 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       if (entry.inbox !== inbox) return;
       entry.inbox = undefined;
       if (code !== "closed") failures.set(id, code);
-      changed(id);
+      if (!pending.has(id)) changed(id, "inbox_closed");
     });
     if (!runtime.status(id).connected) {
       await inbox.close();
@@ -107,18 +109,25 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
   }
 
   // Single owner per session during changes. Unrelated sessions remain independent.
-  async function exclusive<T>(id: string, task: () => Promise<T>) {
+  async function exclusive<T>(id: string, task: () => Promise<T>, notify?: () => Change | undefined) {
     if (closing) throw new Error("closing");
     if (pending.has(id)) throw new Error("session_busy");
     const operation = Promise.resolve().then(task);
     pending.set(id, operation);
     try { return await operation; }
-    finally { pending.delete(id); changed(id); }
+    finally {
+      pending.delete(id);
+      const event = notify?.();
+      if (event) changed(id, event);
+    }
   }
 
-  function change(id: string, task: () => Promise<void>) {
+  function change(id: string, task: () => Promise<void>, reasonForChange: Change = "connection") {
+    let before: string | undefined;
+    const snapshot = () => JSON.stringify(describe({ ...runtime.session(id), ...runtime.status(id) }, settings.get(id)));
     return exclusive(id, async () => {
       runtime.session(id);
+      if (observers.size) before = snapshot();
       try { await task(); }
       catch (error) {
         const code = reason(error);
@@ -126,7 +135,21 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
         throw error;
       }
       return status(id);
-    });
+    }, () => before !== undefined && before !== snapshot() ? reasonForChange : undefined);
+  }
+
+  function execute<T>(id: string, run: string, submit: () => Promise<T>) {
+    let started = false;
+    return exclusive(id, async () => {
+      const result = submit();
+      // A watcher joining mid-execution still needs its final notification.
+      const receipt = observers.size && typeof run === "string" ? runtime.inspect(run) : undefined;
+      if (!observers.size || (receipt?.session_id === id && receipt.status === "running")) {
+        started = true;
+        changed(id, "execution_started");
+      }
+      return result;
+    }, () => started ? "execution_finished" : undefined);
   }
 
   return {
@@ -141,7 +164,7 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
     describe: (instance: string) => runtime.describe(instance),
     control(request: Control) {
       const op = { ...request };
-      return exclusive(op.session_id, () => runtime.control(op));
+      return execute(op.session_id, op.run_id, () => runtime.control(op));
     },
     watch(observer: (event: Event) => void) {
       observers.add(observer);
@@ -153,7 +176,7 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       for (const key of id ? [id] : members.keys()) {
         if (!runtime.status(key).connected) {
           void members.get(key)?.inbox?.close();
-          changed(key);
+          if (!pending.has(key)) changed(key, "disconnected");
         }
       }
     },
@@ -169,7 +192,7 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       if (closing) throw new Error("closing");
       if (access.addresses.has(id)) throw new Error("address_conflict");
       runtime.open(id, instance, cwd);
-      changed(id);
+      changed(id, "opened");
       return status(id);
     },
     configure(id: string, patch: Changes) {
@@ -184,7 +207,7 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
         if (connected) await stop(id);
         if (next.join_communication) await membership(id, true);
         if (connected) await start(id);
-      });
+      }, "settings");
     },
     start: (id: string) => change(id, () => start(id)),
     stop: (id: string) => change(id, () => stop(id)),
@@ -199,7 +222,8 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       return receipt;
     },
     confirmStopped(id: string, run_id: string, evidence: string) {
-      return exclusive(id, async () => runtime.confirmStopped(id, run_id, evidence));
+      return exclusive(id, async () => runtime.confirmStopped(id, run_id, evidence))
+        .then(receipt => { changed(id, "recovered"); return receipt; });
     },
     // Cancellation must reach the in-flight run without waiting behind that run's exclusive operation.
     cancel(id: string, run_id: string) {
@@ -208,11 +232,9 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
     },
     run(id: string, run_id: string, input: string, options: Hooks & Pick<Run, "attachments"> = {}) {
       const { attachments, timeoutMs = runTimeoutMs, ...hooks } = options;
-      return exclusive(id, async () => {
+      return execute(id, run_id, () => {
         if (!runtime.status(id).connected) throw new Error("offline");
-        const result = runtime.run({ session_id: id, run_id, input, attachments }, { ...hooks, timeoutMs });
-        changed(id);
-        return result;
+        return runtime.run({ session_id: id, run_id, input, attachments }, { ...hooks, timeoutMs });
       });
     },
     async drain() {

@@ -345,6 +345,7 @@ function connectionError(error: unknown) {
     case "EACCES": case "EPERM": return "permission_denied";
   }
   switch (error instanceof Error && error.message) {
+    case "sdk_missing": return "sdk_missing";
     case "protocol_mismatch": return "protocol_mismatch";
     case "process_exited": return "process_exited";
     case "authentication_required": return "authentication_required";

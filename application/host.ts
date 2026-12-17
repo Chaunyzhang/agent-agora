@@ -5,7 +5,7 @@ import { applicationAccess, type Communication } from "./access.ts";
 import { startGateway } from "../gateway-server.ts";
 import { runtimeLog } from "../runtime-log.ts";
 import { acp } from "../agent/adapters/acp.ts";
-import { claudeSdk } from "../agent/adapters/claude-sdk.ts";
+import { claudeSdk, nativeToolNames } from "../agent/adapters/claude-sdk.ts";
 import { startCommunication, type ToolOptions } from "../agent/communication.ts";
 import { AgentRuntime } from "../agent/runtime.ts";
 import { presence } from "../interaction/actions/presence.ts";
@@ -18,7 +18,8 @@ const env = z.record(text, z.string()).optional();
 export const profiles = z.record(text, z.discriminatedUnion("adapter", [
   z.strictObject({ adapter: z.literal("acp"), agent: text, command: text, args: z.array(z.string()), env,
     process_mode: z.enum(["auto", "isolated"]).optional() }),
-  z.strictObject({ adapter: z.literal("claude-sdk"), executable: text.optional(), model: text.optional(), env }),
+  z.strictObject({ adapter: z.literal("claude-sdk"), executable: text.optional(), model: text.optional(), env,
+    native_tools: z.array(z.enum(nativeToolNames)).optional() }),
 ]));
 
 function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<typeof startCommunication>>) {
@@ -29,7 +30,7 @@ function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<type
     adapters.set(id, profile.adapter === "acp" ? acp({
       ...profile, env, mcpServers: s => joined(s) ? chat.acpServers(s) : [],
     }) : claudeSdk({
-      ...profile, env, mcpServers: s => joined(s) ? chat.claudeServers(s) : {},
+      ...profile, env, nativeTools: profile.native_tools, mcpServers: s => joined(s) ? chat.claudeServers(s) : {},
       allowedTools: s => joined(s) ? chat.claudeToolsFor(s) : [],
     }));
   }

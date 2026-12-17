@@ -1,31 +1,45 @@
 import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
-import { query, type McpServerConfig, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, McpServerConfig, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { Action, Adapter, Connection, Context, Outcome, Session } from "../contract.ts";
 import { launch } from "./child.ts";
 import { childEnvironment } from "./environment.ts";
 
+export const nativeToolNames = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"] as const;
 type Servers = Record<string, McpServerConfig>;
 type Options = {
   executable?: string;
   model?: string;
   env?: Record<string, string>;
   mcpServers?: Servers | ((session: Session) => Servers);
+  nativeTools?: readonly (typeof nativeToolNames)[number][];
   allowedTools?: string[] | ((session: Session) => string[]);
 };
 
 export function claudeSdk(options: Options = {}): Adapter {
+  const native = [...new Set(options.nativeTools)];
+  if (native.some(name => !nativeToolNames.includes(name))) throw new Error("invalid_native_tool");
   return {
     agent: "claude", adapter: "claude-sdk",
-    capabilities: { preview: true, resume: true, cancel: true },
-    connect: session => connect(options, session),
+    capabilities: { preview: true, resume: true, cancel: true, ...(native.length ? { permission: true } : {}) },
+    connect: session => connect(options, session, native),
   };
 }
 
-function connect(options: Options, session: Session): Connection {
+function connect(options: Options, session: Session, native: string[]): Connection {
   const id = session.external_ref ?? randomUUID();
   let owner: ReturnType<typeof launch> | undefined;
   let stream: Query;
+  let active: Context | undefined;
+  // PreToolUse also covers read tools that the CLI might otherwise allow without prompting.
+  const authorize: HookCallback = async (request, _, { signal }) => {
+    if (request.hook_event_name !== "PreToolUse" || request.tool_name.startsWith("mcp__")) return {};
+    const ctx = active;
+    const allowed = ctx && request.session_id === id && native.includes(request.tool_name) &&
+      !signal.aborted && await ctx.approve({ tool: request.tool_name, input: request.tool_input });
+    return { hookSpecificOutput: { hookEventName: "PreToolUse",
+      permissionDecision: allowed && ctx === active && !signal.aborted ? "allow" : "deny" } };
+  };
   let inbox = Promise.withResolvers<SDKUserMessage | null>();
   const ended = new AbortController();
   let initialized = false, compact = false, literalPrompts = false;
@@ -55,6 +69,7 @@ function connect(options: Options, session: Session): Connection {
     };
     // Limit this flag to slash-prefixed chat. It also disables @file expansion and turn-start context.
     if (ctx && literalPrompts && text.trimStart().startsWith("/")) userMessage.client_composed = true;
+    active = ctx;
     inbox.resolve(userMessage);
     try {
       // A for-await early return would close the SDK iterator on every turn.
@@ -74,6 +89,9 @@ function connect(options: Options, session: Session): Connection {
           authError ||= message.error === "authentication_failed" || message.error === "cloud_credential_error";
         } else if (message.type === "stream_event" && initialized && message.session_id === id) {
           const { event } = message;
+          if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+            ctx?.emit({ type: "activity", activity: "tool" });
+          }
           if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
             preview += event.delta.text;
             ctx?.emit({ type: "output", mode: "append", text: event.delta.text });
@@ -105,6 +123,7 @@ function connect(options: Options, session: Session): Connection {
     } catch {
       // Transport closure alone is not a confirmed cancellation.
     } finally {
+      active = undefined;
       ctx?.cancel.removeEventListener("abort", interrupt);
     }
     if (authError) return { status: "failed", code: "authentication_required" };
@@ -121,6 +140,11 @@ function connect(options: Options, session: Session): Connection {
     },
     async start() {
       if (options.executable) accessSync(options.executable, constants.X_OK);
+      const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(error => {
+        if (error?.code === "ERR_MODULE_NOT_FOUND") throw new Error("sdk_missing");
+        throw error;
+      });
+      if (ended.signal.aborted) throw new Error("unavailable");
       const { mcpServers, allowedTools } = options;
       stream = query({
         prompt: input(),
@@ -136,7 +160,8 @@ function connect(options: Options, session: Session): Connection {
           includePartialMessages: true, settingSources: [], strictMcpConfig: true,
           mcpServers: typeof mcpServers === "function" ? mcpServers(session) : mcpServers,
           allowedTools: typeof allowedTools === "function" ? allowedTools(session) : allowedTools,
-          tools: [], permissionMode: "dontAsk",
+          tools: [...native], permissionMode: "dontAsk",
+          hooks: native.length ? { PreToolUse: [{ onFailure: "block", hooks: [authorize] }] } : undefined,
         },
       });
       const init = await stream.initializationResult().catch(error => {

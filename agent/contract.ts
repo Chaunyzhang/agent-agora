@@ -23,7 +23,7 @@ export type Outcome =
   | { status: "completed" | "cancelled" }
   | { status: "failed" | "unknown"; code:
       "unsupported" | "command_as_text" | "unavailable" | "authentication_required" | "resume_unavailable" | "session_mismatch" |
-      "command_not_found" | "permission_denied" | "protocol_mismatch" | "process_exited" |
+      "command_not_found" | "permission_denied" | "protocol_mismatch" | "process_exited" | "sdk_missing" |
       "provider_error" | "limit" | "refused" | "disconnected" | "timeout" | "cancel_unconfirmed" | "control_unconfirmed" | "cleanup_unconfirmed" };
 
 type Correlation = Pick<Run, "session_id" | "run_id">;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,4 +103,61 @@ test("Claude SDK 真实进程使用本机模型，按会话挂载 MCP，恢复�
   await run("two", "second");
   assert.match(results[3], /stored/);
   assert.deepEqual(delivered, ["1 one two first", "2 two one second"]);
+  assert.ok(seen.every(names => !names.includes("Read") && !names.includes("Bash")));
+});
+
+test("Claude SDK 真实工具逐轮审批。无授权、拒绝和回调异常均不能读取文件", { timeout: 30_000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "ag-native-"));
+  const cwd = join(dir, "empty");
+  mkdirSync(cwd);
+  const path = join(cwd, "sample.txt");
+  writeFileSync(path, "read-proof-1346");
+  const results: string[] = [], menus: string[][] = [];
+  let index = 0;
+  const api = createServer(async (req, res) => {
+    if (!req.url?.startsWith("/v1/messages") || req.url.includes("count_tokens")) return res.writeHead(404).end();
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { tools, messages } = JSON.parse(body);
+    menus.push(tools.map((item: { name: string }) => item.name));
+    const content = messages.at(-1).content;
+    const prior = Array.isArray(content) && content.find(item => item.type === "tool_result");
+    if (prior) {
+      results.push(JSON.stringify(prior));
+      return respond(res, ++index);
+    }
+    return respond(res, ++index, "Read", { file_path: path });
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  const address = api.address();
+  assert.ok(address && typeof address === "object");
+  const driver = claudeSdk({ model: "claude-sonnet-4-6", nativeTools: ["Read"], env: {
+    HOME: dir, TMPDIR: dir, CLAUDE_CONFIG_DIR: dir, NO_PROXY: "127.0.0.1",
+    ANTHROPIC_API_KEY: "example-test-only", ANTHROPIC_BASE_URL: "http://127.0.0.1:" + address.port,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1",
+  } });
+  const rt = new AgentRuntime(join(dir, "runs"), new Map([["sdk", driver]]), { timeoutMs: 15_000 });
+  t.after(async () => {
+    await rt.close();
+    api.closeAllConnections();
+    await new Promise<void>(resolve => api.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const calls: string[] = [];
+  rt.open("A", "sdk", cwd);
+  for (const run_id of ["none", "no", "error", "yes"]) {
+    const r = await rt.run({ session_id: "A", run_id, input: "Read sample.txt" }, {
+      approve: run_id === "none" ? undefined : async req => {
+        calls.push([req.session_id, req.run_id, req.tool].join(" "));
+        if (run_id === "error") throw new Error("denied");
+        return run_id === "yes" && (req.input as { file_path?: string }).file_path === path;
+      },
+    });
+    assert.equal(r.status, "completed", rt.inspect(run_id)?.error_code ?? undefined);
+  }
+  assert.deepEqual(calls, ["A no Read", "A error Read", "A yes Read"]);
+  assert.ok(menus.every(m => m.includes("Read") && !m.includes("Write") && !m.includes("Bash")));
+  assert.deepEqual(results.map(r => r.includes("read-proof-1346")), [false, false, false, true]);
+  assert.deepEqual(results.map(r => r.includes('"is_error":true')), [true, true, true, false]);
 });

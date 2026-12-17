@@ -31,7 +31,7 @@
 
 ## 底层实现已锁止
 
-以下 25 个文件的统一验收基线为 Git 注释标签 `core/foundation-tools-locked-20261216`。重新锁止 `agent/mcp.ts`、`agent/contact.ts`、`agent/communication.ts`、`application/host.ts`、`application/api.ts`，从 MCP 中移出的共用消息定义 `agent/packet.ts` 一同纳入基线。原有其余 19 个文件保持不变。再次修改其中任一文件前，需由用户明确解锁。消息内核的源码摘要校验继续生效。
+以下 25 个文件的统一验收基线为 Git 注释标签 `core/foundation-repairs-locked-20261216`。本次重新锁止 `agent/contract.ts`、`agent/runtime.ts`、`agent/session-store.ts`、`agent/adapters/acp.ts`、`agent/adapters/claude-sdk.ts`、`agent/communication.ts`、`agent/mcp.ts`、`application/api.ts`、`application/host.ts`、`application/manager.ts`。其余 15 个文件与 `core/foundation-tools-locked-20261216` 一致。再次修改其中任一文件前，需由用户明确解锁。消息内核的源码摘要校验继续生效。
 
 - 消息、网关和运行日志包括 `message-log.ts`、`gateway.ts`、`gateway-server.ts`、`gateway-router.ts`、`allow-list.ts`、`observation.ts`、`runtime-log.ts`。
 - Agent 运行管理和适配器包括 `agent/contract.ts`、`agent/runtime.ts`、`agent/session-store.ts`、`agent/adapters/acp.ts`、`agent/adapters/claude-sdk.ts`、`agent/adapters/child.ts`、`agent/adapters/environment.ts`。

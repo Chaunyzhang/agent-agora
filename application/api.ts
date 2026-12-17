@@ -1,9 +1,10 @@
 import { once } from "node:events";
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, request, type ServerResponse } from "node:http";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import type { Hooks } from "../agent/contract.ts";
+import { nativeToolNames } from "../agent/adapters/claude-sdk.ts";
 import { previews } from "../agent/gateway-client.ts";
 import { outgoing, SendError } from "../agent/packet.ts";
 import { startApplication, type Application } from "./host.ts";
@@ -33,6 +34,7 @@ const command = z.discriminatedUnion("action", [
     timeout_ms: z.number().int().min(1).max(2 ** 31 - 1).optional(),
     attachments: z.array(z.strictObject({ name: text, uri: text })).optional(),
     include_activity: z.boolean().optional(),
+    allow_native_tools: z.array(z.enum(nativeToolNames)).optional(),
     preview_interval_ms: z.number().int().min(0).max(1000).optional() }),
 ]);
 
@@ -57,6 +59,7 @@ function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks
     case "run": return app.run(id, op.run_id, op.input, {
       onEvent, timeoutMs: op.timeout_ms, attachments: op.attachments,
       approve: async ({ tool, input }) => {
+        if (op.allow_native_tools?.some(name => name === tool)) return app.status(id).adapter === "claude-sdk";
         const call = input as { server?: string; tool?: string };
         return op.allow_communication === true && call?.server === "agora" && tool === "agora: " + call.tool &&
           typeof call.tool === "string" && app.toolNames(id).includes(call.tool);
@@ -66,8 +69,15 @@ function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks
 }
 
 // The socket belongs to the local application owner. It is never an agent tool.
-function socketPath(directory: string) {
-  const path = join(directory, "app.sock");
+function socketPath(directory: string, override?: string) {
+  const path = override ?? join(directory, "app.sock");
+  if (override !== undefined) {
+    if (!isAbsolute(path) || !path.isWellFormed() || path.includes("\0")) throw new Error("invalid_socket_path");
+    const parent = lstatSync(dirname(path));
+    if (!parent.isDirectory() || parent.uid !== process.getuid?.() || (parent.mode & 0o077)) {
+      throw new Error("private_directory_required");
+    }
+  }
   if (Buffer.byteLength(path) > 103) throw new Error("socket_path_too_long");
   return path;
 }
@@ -79,8 +89,9 @@ function endStream(res: ServerResponse, result: unknown) {
   res.end(JSON.stringify(result) + "\n");
 }
 
-export async function serve(options: Parameters<typeof startApplication>[0]) {
-  const path = socketPath(options.directory);
+export async function serve(options: Parameters<typeof startApplication>[0] & { socketPath?: string }) {
+  const path = socketPath(options.directory, options.socketPath);
+  if (options.socketPath !== undefined && existsSync(path)) throw new Error("socket_path_in_use");
   const app = await startApplication(options);
   const watchers = new Set<ServerResponse>();
   let stopping = false;
@@ -147,7 +158,7 @@ export async function serve(options: Parameters<typeof startApplication>[0]) {
   });
   try {
     // Only the exclusive application DB owner may unlink a stale socket.
-    if (existsSync(path) && lstatSync(path).isSocket()) unlinkSync(path);
+    if (options.socketPath === undefined && existsSync(path) && lstatSync(path).isSocket()) unlinkSync(path);
     server.listen(path);
     await once(server, "listening");
   } catch (error) {
@@ -172,7 +183,7 @@ function completed(line: string) {
 }
 
 async function client(directory: string, body?: { action: string }) {
-  const req = request({ socketPath: socketPath(directory), agent: false,
+  const req = request({ socketPath: socketPath(directory, process.env.AGORA_SOCKET), agent: false,
     path: body ? "/" : "/events", method: body ? "POST" : "GET" });
   const response = once(req, "response");
   req.end(body && JSON.stringify(body));
@@ -207,7 +218,18 @@ if (import.meta.main) {
   const [action = "serve", raw, ...extra] = process.argv.slice(2);
   try {
     if (extra.length || (raw && ["serve", "watch"].includes(action))) throw new Error("invalid_request");
-    if (action === "serve") {
+    if (["help", "--help", "-h"].includes(action)) {
+      console.log(`node application/api.ts <action> [JSON]
+serve | watch | list | gateway
+describe {instance_id} | open {session_id,instance_id,cwd}
+status | start | stop | discover {session_id}
+configure {session_id,settings} | send {session_id,message} | read {session_id,message_id}
+run {session_id,run_id,input[,stream,include_activity,timeout_ms,attachments,allow_communication,allow_native_tools]}
+inspect | cancel {session_id,run_id}
+control {session_id,run_id,control:"model"|"compact"[,value]}
+confirm_stopped {session_id,run_id,verified_stopped:true,evidence}
+AGORA_HOME  AGORA_SOCKET  AGORA_INSTANCES  AGORA_RUN_TIMEOUT_MS  AGORA_ALLOW_CONTROL  AGORA_ALLOW_RECOVERY`);
+    } else if (action === "serve") {
       const instances = JSON.parse(process.env.AGORA_INSTANCES ?? "{}");
       const communication = JSON.parse(process.env.AGORA_COMMUNICATION ?? "{}");
       const grants = process.env.AGORA_ACTIONS === undefined ? undefined : JSON.parse(process.env.AGORA_ACTIONS);
@@ -215,7 +237,8 @@ if (import.meta.main) {
       const verifyStop = process.env.AGORA_ALLOW_RECOVERY === "1" ? () => true : undefined;
       const allowControl = process.env.AGORA_ALLOW_CONTROL === "1" ? () => true : undefined;
       const budget = process.env.AGORA_RUN_TIMEOUT_MS;
-      const ready = serve({ directory, instances, communication, tools: { grants }, verifyStop, allowControl,
+      const ready = serve({ directory, socketPath: process.env.AGORA_SOCKET, instances, communication,
+        tools: { grants }, verifyStop, allowControl,
         runTimeoutMs: budget === undefined ? undefined : Number(budget), logDirectory: process.env.AGORA_LOG_DIR });
       let stopping = false;
       async function stop() {
