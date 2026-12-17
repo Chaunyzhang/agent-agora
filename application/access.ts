@@ -6,7 +6,7 @@ const token = z.string().regex(/^[\x21-\x7e]+$/);
 const config = z.strictObject({
   clients: z.array(z.union([
     z.strictObject({ token, read: z.array(address) }),
-    z.strictObject({ token, address }),
+    z.strictObject({ token, address, readOwnSent: z.boolean().optional() }),
   ])).optional(),
   rules: z.array(z.strictObject({ from: address, discover: z.array(address), send: z.array(address) })).optional(),
 });
@@ -19,10 +19,10 @@ export function applicationAccess(input: Communication = {}) {
   const { clients, rules } = parsed.data;
   const scopes = new Map(rules?.map(rule => [rule.from, rule]));
   if (rules && scopes.size !== rules.length) throw new Error("invalid_communication");
-  const grants = new Map<string, { from: string; read: string[]; write: string[] }>();
+  const grants = new Map<string, { from: string; read: string[]; readSent?: string[]; write: string[] }>();
   const destinations = new Set<string>();
 
-  function grant(from: string, key: string) {
+  function grant(from: string, key: string, readOwnSent = false) {
     if (destinations.has(from) || grants.has(key)) throw new Error("address_conflict");
     const scope = scopes.get(from);
     // No rules preserves open membership. An explicit list denies omitted senders.
@@ -30,7 +30,7 @@ export function applicationAccess(input: Communication = {}) {
     const discover = rules ? scope?.discover ?? [] : undefined;
     destinations.add(from);
     grants.set(key, {
-      from, read: [from],
+      from, read: [from], readSent: readOwnSent ? [from] : undefined,
       get write() { return targets ? targets.filter(to => destinations.has(to)) : [...destinations]; },
     });
     return { targets, discover };
@@ -38,12 +38,13 @@ export function applicationAccess(input: Communication = {}) {
 
   for (const client of clients ?? []) {
     if (grants.has(client.token)) throw new Error("invalid_communication");
-    if ("address" in client) grant(client.address, client.token);
+    if ("address" in client) grant(client.address, client.token, client.readOwnSent);
     else grants.set(client.token, { from: "", read: client.read, write: [] });
   }
   const addresses = new Set(destinations);
   return {
-    addresses, authenticate: allowList(grants), grant,
+    addresses, authenticate: allowList(grants),
+    grant: (from: string, key: string) => grant(from, key),
     revoke(key: string) {
       const entry = grants.get(key);
       if (entry) destinations.delete(entry.from);

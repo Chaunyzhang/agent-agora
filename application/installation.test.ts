@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +68,37 @@ test("CLI 离线帮助与私有短套接字，长中文数据目录、占用冲�
   writeFileSync(socketPath, "preserve");
   await assert.rejects(serve({ directory, instances, socketPath }), /socket_path_in_use/);
   assert.equal(readFileSync(socketPath, "utf8"), "preserve");
+});
+
+test("自定义管理套接字在后台强杀后可恢复，拒绝接管活跃服务和符号链接", { timeout: 15_000 }, async t => {
+  const root = temp(t), directory = join(root, "长数据路径".repeat(10)), socketPath = join(root, "s");
+  const env = { AGORA_HOME: directory, AGORA_SOCKET: socketPath, AGORA_INSTANCES: JSON.stringify(instances) };
+  const cli = (...args: string[]) => promisify(execFile)(process.execPath, [command, ...args], { env });
+  const child = spawn(process.execPath, [command, "serve"], { env, stdio: ["ignore", "pipe", "inherit"] });
+  const exit = once(child, "exit");
+  try {
+    const [line] = await Promise.race([once(child.stdout, "data"), exit]);
+    assert.equal(String(line).trim(), '{"status":"ready"}');
+    await cli("open", JSON.stringify({ session_id: "original", instance_id: "peer", cwd: root }));
+  } finally {
+    child.kill("SIGKILL");
+    await exit;
+  }
+  assert.ok(lstatSync(socketPath).isSocket());
+  const owner = await startApplication({ directory, instances });
+  try {
+    await assert.rejects(serve({ directory, instances, socketPath }), /locked/);
+    assert.ok(lstatSync(socketPath).isSocket());
+  } finally { await owner.close(); }
+  const alias = join(root, "alias");
+  symlinkSync(socketPath, alias);
+  await assert.rejects(serve({ directory, instances, socketPath: alias }), /socket_path_in_use/);
+  assert.ok(lstatSync(alias).isSymbolicLink());
+  const close = await serve({ directory, instances, socketPath });
+  try {
+    await assert.rejects(serve({ directory: join(root, "other"), instances, socketPath }), /socket_path_in_use/);
+    assert.equal(JSON.parse((await cli("list")).stdout)[0].session_id, "original");
+  } finally { await close(); }
 });
 
 test("watch 区分开始与结束，无变更、重复请求和错误编号不伪造执行事件", async t => {

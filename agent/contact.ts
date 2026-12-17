@@ -80,7 +80,7 @@ async function runBatch(client: Client, input: unknown): Promise<Response> {
     const { ok, data } = await invoke(client, item.action, item.input);
     if (!ok) {
       failures.push({ index: next, ...data });
-      if (data.code === "unconfirmed" || data.code === "unavailable") break;
+      if (data.code === "unconfirmed" || data.code === "unavailable" || data.code === "gateway_unavailable") break;
     } else {
       stored++;
       if (details) results.push({ index: next, ...data });

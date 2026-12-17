@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
+import { WebSocket } from "ws";
 import { childEnvironment } from "../agent/adapters/environment.ts";
 import { connectGateway } from "../agent/gateway-client.ts";
 import { subscribe, type Letter } from "../agent/inbox.ts";
 import { AgentRuntime } from "../agent/runtime.ts";
 import { acp } from "../agent/adapters/acp.ts";
+import { applicationAccess, type Communication } from "./access.ts";
 import { startApplication, type Application } from "./host.ts";
 import { Settings } from "./settings.ts";
 import { launchHost } from "./daemon-fixture.ts";
@@ -60,6 +63,33 @@ test("全量会话列表从运行库读取，旧会话无设置也可见，查�
       ["session_id", "title", "auto_start", "join_communication"]);
     assert.equal(db.prepare("SELECT * FROM session_settings").all().length, 0);
   } finally { db.close(); }
+});
+
+test("管理端按需查询单个会话的工作目录，重启后可查且默认不公开", local, async t => {
+  const directory = temp(t), cwd = join(directory, "工作目录");
+  mkdirSync(cwd);
+  const session = { session_id: "A" };
+  const app = await startApplication({ directory, instances });
+  try {
+    assert.ok(!("cwd" in app.open("A", "local", cwd)));
+    await app.configure("A", { join_communication: true });
+    await app.start("A");
+    assert.deepEqual(app.status("A", { includeCwd: true }), { ...app.status("A"), cwd: realpathSync(cwd) });
+  } finally { await app.close(); }
+  const host = await launchHost(directory, instances);
+  try {
+    const plain = await host.post("status", session);
+    assert.equal(plain.connected, false);
+    assert.ok(!("cwd" in plain));
+    assert.deepEqual(await host.post("status", { ...session, include_cwd: false }), plain);
+    const detail = await host.post("status", { ...session, include_cwd: true });
+    assert.deepEqual(detail, { ...plain, cwd: realpathSync(cwd) });
+    assert.doesNotMatch(JSON.stringify(detail), /external_ref|token/);
+    assert.doesNotMatch(JSON.stringify(await host.post("list")), /cwd|external_ref|token/);
+    await assert.rejects(host.post("status", { ...session, include_cwd: "true" }), /invalid_request/);
+    await assert.rejects(host.post("list", { include_cwd: true }), /invalid_request/);
+    await assert.rejects(host.post("start", { ...session, include_cwd: true }), /invalid_request/);
+  } finally { await host.stop(); }
 });
 
 test("同品牌会话独立启停，未加入可直接使用，改名实时可见，退出撤销工具", local, async t => {
@@ -302,6 +332,55 @@ test("独立地址可双向通信，不占用会话，发现与发送各自按�
       await assert.rejects(client.send({ ...packet, id: randomUUID() }), /forbidden/);
     } finally { client.close(); }
   } finally { await host.stop(); }
+});
+
+test("独立地址只按授权回查自己的已发历史，不能读取别人的对话或扩大订阅", local, async t => {
+  const directory = temp(t), address = "本机 / 01", token = randomUUID();
+  const clients = [{ token, address }, { token: randomUUID(), address: "X", readOwnSent: false }];
+  let host = await launchHost(directory, instances, { clients });
+  async function query(key: string, frame: object) {
+    const { url } = await host.post("gateway");
+    const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + key } });
+    try {
+      await once(ws, "open");
+      const reply = once(ws, "message");
+      ws.send(JSON.stringify({ type: "read", ...frame }));
+      return JSON.parse((await reply)[0].toString());
+    } finally { ws.close(); }
+  }
+  try {
+    for (const session_id of ["A", "B"]) {
+      await host.post("open", { session_id, instance_id: "local", cwd: directory });
+      await host.post("configure", { session_id, settings: { join_communication: true } });
+    }
+    const own = { type: "send", id: randomUUID(), to: "A", content: "hello" };
+    assert.equal((await query(token, own)).type, "stored");
+    const other = await host.post("send", { session_id: "B", message: { to: "A", content: "private" } });
+    const reply = await host.post("send", { session_id: "A", message: { to: address, content: "hi" } });
+    assert.equal((await query(token, { from: address })).code, "forbidden");
+    await host.stop();
+    host = await launchHost(directory, instances, {
+      clients: [{ token, address, readOwnSent: true }, clients[1]], rules: [],
+    });
+    assert.deepEqual((await query(token, { from: address })).messages.map((m: { id: string }) => m.id), [own.id]);
+    assert.equal((await query(token, { to: address })).messages[0].id, reply.id);
+    assert.equal((await query(token, { id: own.id })).messages[0].id, own.id);
+    assert.deepEqual((await query(token, { id: other.id })).messages, []);
+    for (const frame of [{ from: "B" }, { to: "A" }, { type: "subscribe", to: "A" }, own]) {
+      assert.equal((await query(token, frame)).code, "forbidden");
+    }
+    assert.equal((await query(clients[1].token, { from: address })).code, "forbidden");
+    assert.equal((await query(clients[1].token, { from: "X" })).code, "forbidden");
+    assert.equal((await host.post("status", { session_id: "A" })).connected, false);
+  } finally { await host.stop(); }
+});
+
+test("已发历史开关拒绝只读账户、指定他人地址和非布尔值", () => {
+  const token = randomUUID();
+  for (const client of [{ token, read: ["A"], readOwnSent: true }, { token, address: "X", readSent: ["A"] },
+    { token, address: "X", readOwnSent: "true" }]) {
+    assert.throws(() => applicationAccess({ clients: [client] } as Communication), /invalid_communication/);
+  }
 });
 
 test("管理端按会话和任务号请求取消，迟到请求不能中止下一轮", local, async t => {

@@ -33,7 +33,8 @@ export type RunEvent = (Correlation & Update) | Finished;
 // Diagnostics have no access to the prompt, output, native reference or tool arguments.
 export type AgentObservation = Readonly<{
   at: string;
-  operation: "agent.connected" | "agent.connect_failed" | "agent.disconnected" | "agent.run" | "agent.control";
+  operation: "agent.connected" | "agent.connect_failed" | "agent.disconnected" | "agent.run" | "agent.control" |
+    "agent.recovery_confirmed";
   sessionId?: string;
   runId?: string;
   status?: "running" | Outcome["status"];

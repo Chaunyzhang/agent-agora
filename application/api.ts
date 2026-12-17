@@ -1,6 +1,7 @@
 import { once } from "node:events";
-import { existsSync, lstatSync, unlinkSync } from "node:fs";
+import { lstatSync, unlinkSync } from "node:fs";
 import { createServer, request, type ServerResponse } from "node:http";
+import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import type { Hooks } from "../agent/contract.ts";
@@ -25,7 +26,8 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), ...session, run_id: text }),
   z.strictObject({ action: z.literal("open"), ...session, instance_id: text, cwd: text }),
   z.strictObject({ action: z.literal("configure"), ...session, settings: changes }),
-  ...(["status", "start", "stop"] as const).map(action => z.strictObject({ action: z.literal(action), ...session })),
+  z.strictObject({ action: z.literal("status"), ...session, include_cwd: z.boolean().optional() }),
+  ...(["start", "stop"] as const).map(action => z.strictObject({ action: z.literal(action), ...session })),
   z.strictObject({ action: z.literal("discover"), ...session, offset: z.number().int().nonnegative().optional() }),
   z.strictObject({ action: z.literal("send"), ...session, message: outgoing }),
   z.strictObject({ action: z.literal("read"), ...session, message_id: text }),
@@ -46,7 +48,7 @@ function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks
   switch (op.action) {
     case "open": return app.open(id, op.instance_id, op.cwd);
     case "configure": return app.configure(id, op.settings);
-    case "status": return app.status(id);
+    case "status": return app.status(id, { includeCwd: op.include_cwd });
     case "start": return app.start(id);
     case "control": return app.control({ session_id: id, run_id: op.run_id, action: op.control, value: op.value });
     case "stop": return app.stop(id);
@@ -82,6 +84,19 @@ function socketPath(directory: string, override?: string) {
   return path;
 }
 
+// A failed connect only proves a stale socket when the kernel explicitly refuses it.
+async function staleSocket(path: string) {
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file) return;
+  if (!file.isSocket() || Number(file.uid) !== process.getuid?.()) throw new Error("socket_path_in_use");
+  const probe = createConnection(path);
+  try { await once(probe, "connect", { signal: AbortSignal.timeout(1000) }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ECONNREFUSED") return file;
+  } finally { probe.destroy(); }
+  throw new Error("socket_path_in_use");
+}
+
 function endStream(res: ServerResponse, result: unknown) {
   if (res.destroyed) return;
   // Only time out an idle final write. Node can renew the interval on write progress.
@@ -91,7 +106,9 @@ function endStream(res: ServerResponse, result: unknown) {
 
 export async function serve(options: Parameters<typeof startApplication>[0] & { socketPath?: string }) {
   const path = socketPath(options.directory, options.socketPath);
-  if (options.socketPath !== undefined && existsSync(path)) throw new Error("socket_path_in_use");
+  // Reject custom path conflicts before restoring any auto-started sessions.
+  const custom = options.socketPath !== undefined;
+  const previous = custom ? await staleSocket(path) : undefined;
   const app = await startApplication(options);
   const watchers = new Set<ServerResponse>();
   let stopping = false;
@@ -157,12 +174,19 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
     }
   });
   try {
-    // Only the exclusive application DB owner may unlink a stale socket.
-    if (options.socketPath === undefined && existsSync(path) && lstatSync(path).isSocket()) unlinkSync(path);
+    // Only the exclusive DB owner may remove the exact socket we probed.
+    const stale = custom ? previous : await staleSocket(path);
+    if (stale) {
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!current?.isSocket() || current.dev !== stale.dev || current.ino !== stale.ino ||
+          current.ctimeNs !== stale.ctimeNs) throw new Error("socket_path_in_use");
+      unlinkSync(path);
+    }
     server.listen(path);
     await once(server, "listening");
   } catch (error) {
     await app.close();
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") throw new Error("socket_path_in_use");
     throw error;
   }
   return async () => {
@@ -222,7 +246,7 @@ if (import.meta.main) {
       console.log(`node application/api.ts <action> [JSON]
 serve | watch | list | gateway
 describe {instance_id} | open {session_id,instance_id,cwd}
-status | start | stop | discover {session_id}
+status {session_id[,include_cwd]} | start | stop | discover {session_id}
 configure {session_id,settings} | send {session_id,message} | read {session_id,message_id}
 run {session_id,run_id,input[,stream,include_activity,timeout_ms,attachments,allow_communication,allow_native_tools]}
 inspect | cancel {session_id,run_id}

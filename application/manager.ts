@@ -43,10 +43,12 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       joined: !!entry, receiving: inbox?.connected ?? false, cursor: inbox?.cursor, error: failures.get(id) };
   }
 
-  function status(id: string) {
+  function status(id: string, options?: { includeCwd?: boolean }) {
     const live = runtime.status(id);
-    const info = describe({ ...runtime.session(id), ...live }, settings.get(id));
-    return { ...info, resume: live.resume, actions: live.actions, last_run: runtime.latest(id) };
+    const session = runtime.session(id);
+    const info = describe({ ...session, ...live }, settings.get(id));
+    return { ...info, resume: live.resume, actions: live.actions, last_run: runtime.latest(id),
+      ...(options?.includeCwd === true && { cwd: session.cwd }) };
   }
 
   function current(id: string) {

@@ -92,6 +92,32 @@ test("流式与普通 CLI 对失败及其重复请求均返回非零，连接空
   assert.equal((await cli(directory, "status", s)).result.last_run.error_code, null);
 });
 
+test("人工解除占用仅在核实成功后记录一次，不改变执行结果或泄漏核实依据", async t => {
+  const directory = temp(t), logDirectory = join(directory, "logs");
+  const db = new SessionStore(join(directory, "runtime.sqlite3"));
+  db.open({ session_id: "A", agent: "test", adapter: "acp", instance_id: "local", cwd: directory });
+  db.start({ session_id: "A", run_id: "old", input: "private-input" });
+  db.close();
+  const app = await startApplication({ directory, logDirectory, instances: { local },
+    verifyStop: (_id, _run, evidence) => evidence === "private-evidence" });
+  try {
+    const confirm = (proof: string) => app.confirmStopped("A", "old", proof);
+    await assert.rejects(confirm("wrong"), /forbidden/);
+    const receipt = await confirm("private-evidence");
+    assert.equal(receipt.status, "unknown");
+    assert.ok(receipt.released_at);
+    assert.equal(receipt.release_ref, "private-evidence");
+    await assert.rejects(confirm("private-evidence"), /recovery_conflict/);
+  } finally { await app.close(); }
+  const raw = readdirSync(logDirectory).map(name => readFileSync(join(logDirectory, name), "utf8")).join("");
+  assert.doesNotMatch(raw, /private-input|private-evidence|wrong/);
+  const events = raw.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(events.length, 1);
+  assert.ok(Number.isFinite(Date.parse(events[0].at)));
+  assert.deepEqual(events[0], { at: events[0].at, operation: "agent.recovery_confirmed",
+    sessionId: "A", runId: "old", status: "unknown" });
+});
+
 test("恢复仅接受受信宿主核实的原会话、原执行和依据，重复确认无效", async t => {
   const directory = temp(t);
   const db = new SessionStore(join(directory, "runtime.sqlite3"));

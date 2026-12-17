@@ -40,7 +40,7 @@ export class AgentRuntime {
     this.#observe = observe;
   }
 
-  #report(operation: AgentObservation["operation"], id: string, runId?: string, result?: Outcome) {
+  #report(operation: AgentObservation["operation"], id: string, runId?: string, result?: Outcome | { status: "unknown" }) {
     const observe = this.#observe;
     if (!observe) return;
     const event: AgentObservation = {
@@ -94,7 +94,10 @@ export class AgentRuntime {
     try { approved = this.#verifyStop?.(id, runId, evidence) === true; }
     catch { /* Missing or failed verification keeps the session occupied. */ }
     if (!approved) throw new Error("forbidden");
-    return this.#store.confirmStopped(id, runId, evidence);
+    const receipt = this.#store.confirmStopped(id, runId, evidence);
+    // Only the occupancy was released. Keep the evidence in the store and the original result unknown.
+    this.#report("agent.recovery_confirmed", id, runId, { status: "unknown" });
+    return receipt;
   }
 
   cancel(id: string) { return this.#active.get(id)?.() ?? false; }

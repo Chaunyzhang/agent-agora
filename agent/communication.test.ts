@@ -24,7 +24,8 @@ async function setup(t: TestContext, addresses?: ReadonlySet<string>) {
   const entries = new Map(["A", "B", "C"].map(from => [
     "access-" + from, { from, read: [from], write: ["A", "B", "C"] },
   ]));
-  const gateway = await startGateway({ database: join(dir, "messages"), authenticate: allowList(entries) });
+  const database = join(dir, "messages");
+  const gateway = await startGateway({ database, authenticate: allowList(entries) });
   const chat = await startCommunication(gateway.url, addresses);
   const adapter = acp({ agent: "peer", command: process.execPath, args: [peer, "normal"] });
   const rt = new AgentRuntime(join(dir, "runs"), new Map([["one", adapter]]));
@@ -38,7 +39,7 @@ async function setup(t: TestContext, addresses?: ReadonlySet<string>) {
     await gateway.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { chat, rt, a, b, c, entries, gateway, cursorFile };
+  return { chat, rt, a, b, c, entries, gateway, database, cursorFile };
 }
 
 test("发现只列已加入的其他会话，同品牌按地址和标题区分，状态跟随运行时", local, async t => {
@@ -176,6 +177,46 @@ test("并发到达时逐条交付，先补收再实时，网关掉线明确结�
   await gateway.close();
   assert.equal(await inbox.done, "gateway_closed");
   await assert.rejects(a.send({ to: "B", content: "lost" }), /gateway_unavailable/);
+});
+
+test("批量发送遇到网关不可用立即停止，重启后从原位置按原请求号续传", local, async t => {
+  const { a, b, gateway, database, entries } = await setup(t);
+  const items = Array.from({ length: 5 }, (_, i) => ({
+    action: "send", input: { to: "B", content: "消息-" + i },
+  }));
+  const batch = (start: number) => promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, "contact.ts"), "batch",
+    JSON.stringify({ batch_id: "gateway-down", items, start, details: true }),
+  ], { env: { AGORA_MCP_URL: a.mcp.url, AGORA_MCP_TOKEN: a.mcp.token } });
+  await gateway.close();
+  async function interrupted(start: number) {
+    const error = await batch(start).then(() => assert.fail("expected failed batch"),
+      (error: { code: number; stdout: string }) => error);
+    assert.equal(error.code, 1);
+    const result = JSON.parse(error.stdout);
+    assert.equal(result.stored, 0);
+    assert.equal(result.failures.length, 1);
+    assert.equal(result.failures[0].index, start);
+    assert.equal(result.failures[0].code, "gateway_unavailable");
+    assert.equal(result.resume_from, start);
+    return result;
+  }
+  const stopped = await interrupted(0);
+  const later = await interrupted(2);
+  const restored = await startGateway({ database, authenticate: allowList(entries),
+    port: Number(new URL(gateway.url).port) });
+  try {
+    const done = JSON.parse((await batch(stopped.resume_from)).stdout);
+    assert.equal(done.stored, items.length);
+    assert.equal(done.resume_from, null);
+    for (const failed of [stopped, later]) {
+      const receipt = done.results[failed.resume_from];
+      assert.ok(receipt.request_id);
+      assert.equal(receipt.request_id, failed.failures[0].request_id);
+      assert.equal((await b.read(receipt.id)).content, items[failed.resume_from].input.content);
+    }
+    t.diagnostic("gateway down: 1 failure, resume_from 0 or 2; restored: " + done.stored + " stored");
+  } finally { await restored.close(); }
 });
 
 test("ACP 创建和恢复均按会话传入工具，未协商 HTTP 时拒绝", local, async t => {

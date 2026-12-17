@@ -134,6 +134,8 @@ try {
 
 应用后台按会话提供 `discover`、`send` 和 `reply`。可通过 `AGORA_ACTIONS` 单独配置动作权限，例如 `{"sessions":[{"session_id":"A","enabled":["discover","send","reply"]},{"session_id":"B","enabled":["discover","reply"]}]}`。有扩展动作时会提供按需搜索和调用。详见[动作授权、CLI 批量调用与恢复](interaction/README.md)。
 
+嵌入宿主调用 `app.configureActions(grants)` 后，MCP 服务端立即按新授权检查后续请求。Claude SDK 在连接时读取工具名清单。若新授权增加了工具入口（例如首次出现 `search_tools` 和 `call_tool`），请等对应会话空闲后调用 `stop` 和 `start` 重新连接。撤权无需等待重连。
+
 通信由外层程序按需挂载。只运行 `npm start` 仍然只会启动网关。应用接线与真实测试见 `application/tools.live.ts`。下文是独立使用通信模块的兼容接法，见 `agent/roundtrip.ts`。
 
 1. 用 `await startCommunication(gateway.url)` 创建一个本机通信服务 `chat`。给 ACP 的可选 `mcpServers` 传 `chat.acpServers`，给 Claude SDK 传 `chat.claudeServers` 和 `allowedTools: chat.claudeTools`。这两个函数按会话提供原生配置，也可以自行组合其他 MCP 服务。配置在新建和重新连接时读取，常驻连接变更配置需要空闲时先 `release`。省略第三个参数保留原工具清单。要使用动作目录，可传 `startCommunication(gateway.url, addresses, { actions, grants })` 并将 `chat.claudeToolsFor` 传给 `allowedTools`。ACP 需要对方声明 HTTP MCP 能力，工具审批仍由调用方逐次授权。
@@ -163,7 +165,9 @@ node agent/contact.ts send_message '{"to":"B","content":"你好","request_id":"g
 
 ### 启动与连接
 
-管理接口通过本机 Unix Socket 工作，使用 HTTP 请求和持续的事件流。默认数据目录为项目下的 `.agora/`。可用 `AGORA_HOME` 指定同一个私有目录，要求属于当前用户、仅本人可访问。套接字路径上限为 103 个 UTF-8 字节。数据目录太长时，在后台和管理 CLI 同时设置 `AGORA_SOCKET` 为较短的绝对路径，父目录须已存在且仅本人可访问。嵌入服务可传 `socketPath`。自定义路径发生冲突会报错，异常退出留下套接字时需由管理者确认旧服务已停再清理。使用 `node application/api.ts --help` 可离线查看参数。每个数据目录只运行一个后台。能访问该套接字的程序可控制所有会话，请仅交给受信的本机程序使用。
+管理接口通过本机 Unix Socket 工作，使用 HTTP 请求和持续的事件流。默认数据目录为项目下的 `.agora/`。可用 `AGORA_HOME` 指定同一个私有目录，要求属于当前用户、仅本人可访问。套接字路径上限为 103 个 UTF-8 字节。数据目录太长时，在后台和管理 CLI 同时设置 `AGORA_SOCKET` 为较短的绝对路径，父目录须已存在且仅本人可访问。嵌入服务可传 `socketPath`。使用 `node application/api.ts --help` 可离线查看参数。每个数据目录只运行一个后台。能访问该套接字的程序可控制所有会话，请仅交给受信的本机程序使用。
+
+为每个后台分配独立的套接字路径。重启时，只有当前用户的套接字明确拒绝连接（`ECONNREFUSED`）、后台已取得应用库独占锁、复查仍为同一文件时，才会清理残留的套接字。活跃监听、探测超时、普通文件和符号链接均按路径冲突处理。
 
 `AGORA_INSTANCES` 是后台启动时提供的实例配置，键为 `instance_id`。不配置时可启动空后台。下面的示例要求本机已安装并登录要使用的 Agent，`codex-acp` 可从 PATH 执行，也可将 `command` 设为绝对路径。
 
@@ -188,6 +192,7 @@ npm run --silent app -- stop '{"session_id":"B"}'
 ```
 
 - `open` 登记固定的会话绑定，`list` 列出运行库中全部会话，`status` 接受 `session_id`。只有加入通信的会话出现在其他成员的 `discover` 里。使用 `configure` 修改部分设置，传 `title: null` 恢复无标题。已加入的会话将标题提供给通信发现。
+- 受信管理端可用 `status '{"session_id":"A","include_cwd":true}'` 或 `app.status("A", { includeCwd: true })` 查看登记时的工作目录。查询不会启动会话。默认状态、会话列表和事件快照都省略该路径。
 - `auto_start` 只控制后台启动时的行为。手动启动后保持运行，手动停止保留设置及通信成员资格。关闭 `join_communication` 会退出通信。切换加入状态需要重新加载 MCP 工具，空闲且可恢复时后台自动重连，忙碌或不支持恢复时会明确报错。改标题不需要重连。
 - `watch` 推送初始快照和逐行 JSON 事件。`changed` 的 `reason` 区分 `opened`、`settings`、`connection`、`disconnected`、`inbox_closed`、`execution_started`、`execution_finished` 和 `recovered`。状态由 `status` 查询，执行开始和结束分开通知，重复提交和未变更的设置不重复推送。`received` 含消息 ID、序号和补收标记。使用 `read` 并传入 `session_id` 与 `message_id` 查询收件正文。离线成员的信件保存在网关，启动时先补收再实时订阅。应用的游标只记录收件进度，查询、补收和流式片段均不授权执行。
 - `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，`allow_communication: true` 仅放行本次调用中该会话的通信工具入口。Claude SDK 在加入通信时按会话挂载工具。两条路径都要通过实际动作和目标检查。ACP 的本机工具由外部 Agent 及其权限配置管理。
@@ -199,6 +204,7 @@ npm run --silent app -- stop '{"session_id":"B"}'
 - 受信的管理程序可用 `cancel` 同时指定 `session_id` 和原调用的 `run_id`。`requested: true` 仅表示已请求中止，仍需等待原 `run` 的回执并确认会话已解除占用。`stop` 仍用于关闭空闲会话。Agent 的 MCP 工具没有取消权限。
 - `status` 的 `last_run` 记录最近一次执行。连接空闲与执行成功是两回事。管理 CLI 的 `run` 仅在本次或原回执的状态为 `completed` 时退出 0，流式和普通请求一致。启动失败时观察事件 `agent.connect_failed` 会记录原因码，例如 `command_not_found`、`permission_denied`、`process_exited`、`protocol_mismatch`。日志不含命令参数或原始错误。
 - 宿主异常退出，且无法自动核实旧执行停止时，保留占用。只有管理者已从外部确认旧执行停止，才可在启动后台时显式开启 `AGORA_ALLOW_RECOVERY=1` 并调用 `confirm_stopped`，传原 `session_id`、原 `run_id`、`verified_stopped: true` 和 `evidence`（核实记录编号，只用字母数字开头及字母数字、点、横线、下划线、冒号，至多 128 字符）。不要填入密钥。该开关信任私有套接字的操作者，不自动证明远端任务已停。嵌入宿主可提供 `verifyStop` 严格校验。成功只写入 `release_ref` 和 `released_at`，结果保留 `unknown`。无法核实时请保持占用。
+- 人工确认成功写入运行库后，运行时发出一次 `agent.recovery_confirmed` 观察事件。启用 `AGORA_LOG_DIR` 可在运行日志中查看该事件，原执行状态仍为 `unknown`。核实依据只存入运行库。拒绝或重复确认不会产生成功事件。
 - 使用同一目录和实例配置重启。实例配置、临时凭证及连接状态均不写入设置表。单个会话恢复失败时检查该行的 `error`，其余会话仍可使用。排除订阅故障后可显式再次 `start`。如需记录运行事件可设置 `AGORA_LOG_DIR`。
 
 ### 独立读者、独立地址与通信范围
@@ -219,6 +225,7 @@ npm run --silent app -- stop '{"session_id":"B"}'
 ```
 
 - `clients` 中每项只选一种。指定 `read` 的程序可读取和订阅所列收件地址，包括历史和实时内容，不能发送。明确授权在本次后台运行期间生效，独立于 B 的启停和成员资格。指定 `address` 的程序拥有独立收发地址，无需建 Agent 会话。地址不能和已有会话重名。
+- 仅独立地址可配置 `readOwnSent: true`，默认关闭。开启后，X 可向网关发送 `{"type":"read","from":"X"}` 查询该地址的全部已发历史，包括开启前的记录。收件仍按 `to` 查询。此授权不增加发送或订阅权限。请勿把同一地址分配给不同所有者。
 - `rules` 省略时已加入的成员默认互通。提供后，未列出的发件方无发现和发送权限。`discover` 控制会话能列出哪些地址，`send` 独立控制可发往哪些地址。示例中 A 看得见 B，但只能发给 X。X 用网关收发，能发给已加入的 B。读取历史不会触发执行。
 - 由宿主用 `npm run --silent app -- gateway` 或 `app.gateway()` 获取本机网关 URL，只把 URL 和对应的单独凭证交给读者。不要交出管理套接字或其他凭证。后台重启后重新获取 URL。沿用网关的 `read`、`subscribe` 和 `afterSeq`，每个程序为每个收件地址保存独立进度。使用 `agent/inbox.ts` 的 `subscribe` 时给每个读者指定各自的游标文件。
 
