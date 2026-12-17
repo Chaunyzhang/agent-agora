@@ -117,7 +117,7 @@ try {
 - `instance_id` 对应调用方配置的一套接入参数。品牌 `agent`、接入方式 `adapter`、实例与工作目录都固定在内部 `session_id` 上。外部会话号 `external_ref` 由适配器登记。换实例、账号或目录时使用新的会话，旧会话不能悄悄改绑。外部程序可能自行保留会话历史。
 - `runtime.describe(instance_id)` 给出适配器支持的能力，ACP 的恢复还要看对方协商结果。可直接调用 `runtime.run`，或给 `replyOnce` 传入第三个参数 `{ onEvent, approve }`。只有 ACP 主动请求授权且回调明确同意才返回单次允许。外部程序自身已有的工具权限仍由它的配置控制。请只使用受信任的接入配置，不要将网关凭证传给适配器。
 - `sessions` 保存绑定，`runs` 保存执行编号、输入摘要、时间、状态与错误码。运行库由一个运行程序独占，不写入问题、回复、流式片段或凭证。相同编号和输入返回 `duplicate` 与已有状态，编号冲突报 `run_conflict`。摘要包含来源消息编号和材料引用。网关连接程序只读取原消息正文，不解释 `meta`。
-- `runtime.cancel(run_id)` 返回是否发起了停止请求。收到停止回执才将已生成的部分作为 `cancelled` 正文提交。结果不确定时记为 `unknown`，包括失联、等待到期和运行中退出后重启。通过 `runtime.inspect(run_id)` 核查。该会话将拒绝新执行，需在外部核实状态，若要另开对话请使用新会话。关闭前须等待执行结束。
+- `runtime.cancel(run_id)` 返回是否发起了停止请求。收到停止回执才将已生成的部分作为 `cancelled` 正文提交。结果不确定时记为 `unknown`，包括失联、等待到期和运行中退出后重启。通过 `runtime.inspect(run_id)` 核查。`released_at` 为空时会话仍被占用，已确认停止后允许新执行。旧 `run_id` 始终只返回原回执。关闭前须等待执行结束。
 - 执行结果与写入回执分开。只有 `delivery === "stored"` 表示网关已确认，`none` 表示没有提交，`rejected` 表示明确拒绝，`unconfirmed` 表示结果未确认。调用方可保留返回的 `reply`，用 `storeReply({ url, token }, reply)` 按原 ID 补交。网关逐帧上限仍为 1 MiB，积压时预览可丢弃。运行库与网关之间没有跨库事务，进程若在生成正文和写入确认之间崩溃，未持久化的正文无法从运行库恢复。
 
 `npm test` 使用磁盘库、独立进程、回环网关、ACP 协议测试对端和官方 Claude SDK。安装了 `opencode` 的机器还可以运行 `npm run test:opencode`，用真实 OpenCode 进程执行相同的网关用例。两种集成测试都由本机 HTTP 服务返回可控的模型片段，使用临时目录与测试凭证，不验证线上模型的访问权限。测试追踪真实子进程，检查连续十轮复用、两个会话的上下文和实际请求模型、压缩能力、取消后续聊及进程退出后的恢复。
@@ -142,7 +142,7 @@ try {
 
 | 操作 | 约定 |
 | --- | --- |
-| `list_sessions` 或 `member.list()` | 显示自身地址及其他会话的地址、品牌、可选标题、进程连接状态、运行状态和是否在收件。可见的独立地址在同页的可选 `addresses` 数组中，不能当作会话启动。两类合计每页最多 50 条，下一页将 `next` 作为 `offset` 传入。加入列表只存在于宿主内存，重启后由宿主重新加入。 |
+| `list_sessions` 或 `member.list()` | 显示自身地址及其他会话的地址、品牌、可选标题、进程连接状态、运行状态和是否在收件。显式配置工具或自定义授权后，兼容入口 `list_sessions` 只返回发现信息。可见的独立地址在同页的可选 `addresses` 数组中，不能当作会话启动。两类合计每页最多 50 条，下一页将 `next` 作为 `offset` 传入。加入列表只存在于宿主内存，重启后由宿主重新加入。 |
 | `send_message` 或 `await member.send({ to, content })` | 按完整地址发送。可传 `reply_to` 引用原消息。可指定唯一 `request_id`，同一发件会话同号同文复用原记录，换内容报冲突。未指定时自动生成。结果 `stored` 只确认网关已落盘。对方已加入但暂未收件时可稍后补收。若结果为 `unconfirmed`，补交须沿用原请求号和内容。 |
 | `await member.listen({ cursorFile, onMessage })` | 订阅正式消息。回调按序收到 `(letter, run)`，`letter.replay` 标记建立订阅前的历史。流式片段不会进入回调。只有外层显式调用 `await run(hooks)` 才交给对应会话，输入为包含消息编号、发件人、正文和回复关系的 JSON。普通模型输出不会自动发回，模型可以显式调用发送工具。 |
 
@@ -192,6 +192,8 @@ npm run --silent app -- stop '{"session_id":"B"}'
 - `watch` 推送初始快照和逐行 JSON 事件。`changed` 指示重新读取对应会话的状态，`received` 含消息 ID、序号和补收标记。使用 `read` 并传入 `session_id` 与 `message_id` 查询收件正文。离线成员的信件保存在网关，启动时先补收再实时订阅。应用的游标只记录收件进度，查询、补收和流式片段均不授权执行。
 - `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，`allow_communication: true` 仅放行本次调用中该会话的通信工具入口。Claude SDK 在加入通信时按会话挂载工具。两条路径都要通过实际动作和目标检查。其他本机工具权限由外部 Agent 自己管理。
 - 受信的管理程序可用 `cancel` 同时指定 `session_id` 和原调用的 `run_id`。`requested: true` 仅表示已请求中止，仍需等待原 `run` 的回执并确认会话已解除占用。`stop` 仍用于关闭空闲会话。Agent 的 MCP 工具没有取消权限。
+- `status` 的 `last_run` 记录最近一次执行。连接空闲与执行成功是两回事。管理 CLI 的 `run` 仅在本次或原回执的状态为 `completed` 时退出 0，流式和普通请求一致。启动失败时观察事件 `agent.connect_failed` 会记录原因码，例如 `command_not_found`、`permission_denied`、`process_exited`、`protocol_mismatch`。日志不含命令参数或原始错误。
+- 宿主异常退出，且无法自动核实旧执行停止时，保留占用。只有管理者已从外部确认旧执行停止，才可在启动后台时显式开启 `AGORA_ALLOW_RECOVERY=1` 并调用 `confirm_stopped`，传原 `session_id`、原 `run_id`、`verified_stopped: true` 和 `evidence`（核实记录编号，只用字母数字开头及字母数字、点、横线、下划线、冒号，至多 128 字符）。不要填入密钥。该开关信任私有套接字的操作者，不自动证明远端任务已停。嵌入宿主可提供 `verifyStop` 严格校验。成功只写入 `release_ref` 和 `released_at`，结果保留 `unknown`。无法核实时请保持占用。
 - 使用同一目录和实例配置重启。实例配置、临时凭证及连接状态均不写入设置表。单个会话恢复失败时检查该行的 `error`，其余会话仍可使用。排除订阅故障后可显式再次 `start`。如需记录运行事件可设置 `AGORA_LOG_DIR`。
 
 ### 独立读者、独立地址与通信范围

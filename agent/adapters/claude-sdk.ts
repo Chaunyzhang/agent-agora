@@ -139,7 +139,10 @@ function connect(options: Options, session: Session): Connection {
           tools: [], permissionMode: "dontAsk",
         },
       });
-      const init = await stream.initializationResult();
+      const init = await stream.initializationResult().catch(error => {
+        if (owner && (owner.child.exitCode !== null || owner.child.signalCode !== null)) throw new Error("process_exited");
+        throw error;
+      });
       // Claude Code before 2.1.248 silently ignores client_composed. A custom CLI may be older.
       const [major, minor, patch] = (init.claude_code_version ?? "").split(".").map(Number);
       literalPrompts = major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 248)));

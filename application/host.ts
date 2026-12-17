@@ -38,6 +38,7 @@ function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<type
 export async function startApplication(options: {
   directory: string; instances: z.infer<typeof profiles>; logDirectory?: string; communication?: Communication;
   tools?: ToolOptions;
+  verifyStop?: (sessionId: string, runId: string, evidence: string) => boolean;
 }) {
   const { directory } = options;
   const config = profiles.safeParse(options.instances);
@@ -74,6 +75,7 @@ export async function startApplication(options: {
     cleanup.push(() => runtime?.close(), () => chat.close());
     let manager: Manager | undefined;
     runtime = new AgentRuntime(join(directory, "runtime.sqlite3"), drivers(config.data, chat), {
+      verifyStop: options.verifyStop,
       observe(event) {
         if (event.operation === "agent.disconnected") manager?.disconnected(event.sessionId);
         log?.observe(event);

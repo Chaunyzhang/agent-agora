@@ -42,7 +42,8 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
   }
 
   function status(id: string) {
-    return describe({ ...runtime.session(id), ...runtime.status(id) }, settings.get(id));
+    const info = describe({ ...runtime.session(id), ...runtime.status(id) }, settings.get(id));
+    return { ...info, last_run: runtime.latest(id) };
   }
 
   function current(id: string) {
@@ -190,6 +191,9 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       const receipt = runtime.inspect(run_id);
       if (receipt?.session_id !== id) throw new Error("run_missing");
       return receipt;
+    },
+    confirmStopped(id: string, run_id: string, evidence: string) {
+      return exclusive(id, async () => runtime.confirmStopped(id, run_id, evidence));
     },
     // Cancellation must reach the in-flight run without waiting behind that run's exclusive operation.
     cancel(id: string, run_id: string) {

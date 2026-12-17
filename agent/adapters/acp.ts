@@ -64,6 +64,11 @@ function launchPeer(options: Options, session: Session) {
   }));
   const peer = {
     agent, signal, routes, ready, users: 1, retire() {},
+    async exited() {
+      // EOF can reach the transport before Node publishes the child's exit status.
+      if (signal.aborted) await owner.close();
+      return child.exitCode !== null || child.signalCode !== null;
+    },
     async detach(sessionId: string) {
       try {
         await agent.request("session/close", { sessionId }, {
@@ -233,7 +238,8 @@ function connect(options: Options, session: Session, peer: Peer): Connection {
             init = await peer.ready;
           }
         }
-        if (init.protocolVersion !== PROTOCOL_VERSION || ended.signal.aborted || peer.signal.aborted) throw new Error("unavailable");
+        if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error("protocol_mismatch");
+        if (ended.signal.aborted || peer.signal.aborted) throw new Error("unavailable");
         codex = init.agentInfo?.name === codexBridge;
         peer.signal.addEventListener("abort", disconnect, { once: true });
         const { agent } = peer;
@@ -262,8 +268,11 @@ function connect(options: Options, session: Session, peer: Peer): Connection {
         } else throw new Error("resume_unavailable");
         return sessionId;
       } catch (error) {
-        if (error instanceof Error && error.message === "unsupported") throw error;
+        if (error instanceof Error && ["unsupported", "protocol_mismatch"].includes(error.message)) throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT" || code === "EACCES" || code === "EPERM") throw error;
         if (error instanceof RequestError && error.code === -32000) throw new Error("authentication_required");
+        if (await peer.exited()) throw new Error("process_exited");
         throw new Error(session.external_ref ? "resume_unavailable" : "unavailable");
       }
     },

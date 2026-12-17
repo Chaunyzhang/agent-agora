@@ -80,14 +80,14 @@ test("ACP 区分缺授权、中途失联与程序缺失，不回显提供方错�
   assert.equal(rt.inspect("other")?.error_code, "disconnected");
   const missing = setup(t, acp({ agent: "example", command: join(tmpdir(), "no-agora-executable"), args: [] }));
   assert.equal((await missing.run(run)).status, "failed");
-  assert.equal(missing.inspect("first")?.error_code, "unavailable");
+  assert.equal(missing.inspect("first")?.error_code, "command_not_found");
 });
 
 test("SDK 找不到指定的外部程序时明确失败", async t => {
   const rt = setup(t, claudeSdk({ executable: join(tmpdir(), "no-agora-executable") }));
   const result = await rt.run(run);
   assert.equal(result.status, "failed");
-  assert.equal(rt.inspect("first")?.error_code, "unavailable");
+  assert.equal(rt.inspect("first")?.error_code, "command_not_found");
 });
 
 test("ACP 确认取消后继续使用原进程，显式释放后本次启动的直接子进程已经退出", async t => {

@@ -18,7 +18,7 @@ const search = z.strictObject({
 const call = z.strictObject({ name: text, arguments: z.record(z.string(), z.unknown()).optional() });
 export const reservedTools: ReadonlySet<string> = new Set([...aliases, "search_tools", "call_tool", "help", "--help", "batch"]);
 type Bound = ReturnType<ReturnType<typeof createInteraction>["bind"]>;
-export type Peer = { bound: Bound; legacy?: Messages["list"] };
+export type Peer = { bound: Bound; legacy: boolean; presence(offset?: number): ReturnType<Messages["list"]> | undefined };
 
 function schema(type: z.ZodType) {
   const { $schema, ...shape } = z.toJSONSchema(type, { target: "draft-7", io: "input" });
@@ -95,8 +95,8 @@ async function dispatch(peer: Peer, name: string, args: Record<string, unknown>)
   }
   if (name === aliases[0]) {
     const page = await bound.invoke("discover", args);
-    // Only the historical stand-alone profile reports presence.
-    return peer.legacy ? peer.legacy(args.offset as number | undefined) : page;
+    // Old callers expect presence, but an explicit discovery-only grant cannot reveal it.
+    return peer.presence(args.offset as number | undefined) ?? page;
   }
   if (name === aliases[1]) {
     const { to, reply_to, ...rest } = outgoing.parse(args);

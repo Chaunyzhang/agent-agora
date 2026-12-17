@@ -10,6 +10,7 @@ type Options = {
   timeoutMs?: number;
   stopMs?: number;
   observe?: (event: AgentObservation) => void | Promise<void>;
+  verifyStop?: (sessionId: string, runId: string, evidence: string) => boolean;
   allowControl?: (session: Session, request: Control) => boolean;
 };
 
@@ -22,10 +23,11 @@ export class AgentRuntime {
   readonly #timeout: number;
   readonly #grace: number;
   readonly #observe: Options["observe"];
+  readonly #verifyStop: Options["verifyStop"];
   readonly #allow: Options["allowControl"];
   #closing?: Promise<void>;
 
-  constructor(path: string, instances: ReadonlyMap<string, Adapter>, { timeoutMs = 120_000, stopMs = 5000, allowControl, observe }: Options = {}) {
+  constructor(path: string, instances: ReadonlyMap<string, Adapter>, { timeoutMs = 120_000, stopMs = 5000, allowControl, verifyStop, observe }: Options = {}) {
     if (![timeoutMs, stopMs].every(ms => Number.isInteger(ms) && ms > 0 && ms <= 2 ** 31 - 1)) {
       throw new Error("invalid_timeout");
     }
@@ -34,6 +36,7 @@ export class AgentRuntime {
     this.#timeout = timeoutMs;
     this.#grace = stopMs;
     this.#allow = allowControl;
+    this.#verifyStop = verifyStop;
     this.#observe = observe;
   }
 
@@ -78,7 +81,22 @@ export class AgentRuntime {
     if (this.#closing) throw new Error("runtime_closed");
     return this.#store.session(id);
   }
+  latest(id: string) { return this.#store.latest(id); }
   inspect(id: string) { return this.#store.inspect(id); }
+  confirmStopped(id: string, runId: string, evidence: string) {
+    if (this.#closing) throw new Error("runtime_closed");
+    if (!valid(id) || !valid(runId) || typeof evidence !== "string" ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(evidence)) throw new Error("invalid_request");
+    if (this.#active.has(runId) || this.#changing.has(id)) throw new Error("session_busy");
+    const run = this.inspect(runId);
+    if (run?.session_id !== id || run.status !== "unknown" || run.released_at !== null) throw new Error("recovery_conflict");
+    let approved = false;
+    try { approved = this.#verifyStop?.(id, runId, evidence) === true; }
+    catch { /* Missing or failed verification keeps the session occupied. */ }
+    if (!approved) throw new Error("forbidden");
+    return this.#store.confirmStopped(id, runId, evidence);
+  }
+
   cancel(id: string) { return this.#active.get(id)?.() ?? false; }
 
   #availability(id: string, blocking: ReturnType<SessionStore["blocking"]>) {
@@ -149,7 +167,11 @@ export class AgentRuntime {
     // 收尾兜底：预热握手超时只释放未就绪的连接。
     const timeout = AbortSignal.timeout(this.#timeout);
     try { await this.#connect(session, driver, timeout); }
-    catch (error) { throw new Error(timeout.aborted ? "timeout" : connectionError(error)); }
+    catch (error) {
+      const code = timeout.aborted ? "timeout" : connectionError(error);
+      this.#report("agent.connect_failed", id, undefined, { status: "failed", code });
+      throw new Error(code);
+    }
     finally { this.#changing.delete(id); }
     return this.status(id);
   }
@@ -221,6 +243,7 @@ export class AgentRuntime {
         try { target = await connecting; }
         catch (error) {
           const code = connectionError(error);
+          if (!signal.aborted) this.#report("agent.connect_failed", session_id, run_id, { status: "failed", code });
           if (code === "cleanup_unconfirmed") return { status: "unknown", code };
           if (cancel.signal.aborted) return { status: "cancelled" };
           return { status: "failed", code };
@@ -315,7 +338,13 @@ export class AgentRuntime {
 }
 
 function connectionError(error: unknown) {
+  switch ((error as NodeJS.ErrnoException)?.code) {
+    case "ENOENT": return "command_not_found";
+    case "EACCES": case "EPERM": return "permission_denied";
+  }
   switch (error instanceof Error && error.message) {
+    case "protocol_mismatch": return "protocol_mismatch";
+    case "process_exited": return "process_exited";
     case "authentication_required": return "authentication_required";
     case "resume_unavailable": return "resume_unavailable";
     case "cleanup_unconfirmed": return "cleanup_unconfirmed";

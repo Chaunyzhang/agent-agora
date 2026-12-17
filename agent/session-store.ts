@@ -5,6 +5,7 @@ import type { Binding, Control, Outcome, Run, Session } from "./contract.ts";
 type Receipt = {
   run_id: string; session_id: string; status: "running" | Outcome["status"];
   error_code: string | null; started_at: string; finished_at: string | null; released_at: string | null;
+  release_ref: string | null;
 };
 
 export class SessionStore {
@@ -38,7 +39,11 @@ export class SessionStore {
           UPDATE runs SET released_at=COALESCE(finished_at, CURRENT_TIMESTAMP)
           WHERE status IN ('completed','cancelled','failed')`);
       }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='release_ref'").get()) {
+        db.exec("ALTER TABLE runs ADD COLUMN release_ref TEXT");
+      }
       db.exec(`
+        CREATE INDEX IF NOT EXISTS runs_by_session ON runs(session_id);
         CREATE UNIQUE INDEX IF NOT EXISTS occupied_session ON runs(session_id) WHERE released_at IS NULL;
         UPDATE runs SET status='unknown', error_code='interrupted', finished_at=CURRENT_TIMESTAMP
           WHERE status='running';
@@ -80,8 +85,21 @@ export class SessionStore {
   }
 
   inspect(id: string) {
-    return this.#db.prepare(`SELECT run_id, session_id, status, error_code, started_at, finished_at, released_at
+    return this.#db.prepare(`SELECT run_id, session_id, status, error_code, started_at, finished_at, released_at, release_ref
       FROM runs WHERE run_id=?`).get(id) as Receipt | undefined;
+  }
+
+  latest(id: string) {
+    const row = this.#db.prepare("SELECT run_id FROM runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1").get(id);
+    if (row) return this.inspect(row.run_id as string);
+  }
+
+  // Save the verification reference and release together. The original outcome never changes.
+  confirmStopped(session: string, run: string, evidence: string) {
+    const row = this.#db.prepare(`UPDATE runs SET released_at=CURRENT_TIMESTAMP, release_ref=?
+      WHERE session_id=? AND run_id=? AND status='unknown' AND released_at IS NULL`).run(evidence, session, run);
+    if (!row.changes) throw new Error("recovery_conflict");
+    return this.inspect(run)!;
   }
 
   blocking(id: string) {

@@ -16,6 +16,8 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("list") }),
   z.strictObject({ action: z.literal("gateway") }),
   z.strictObject({ action: z.literal("cancel"), ...session, run_id: text }),
+  z.strictObject({ action: z.literal("confirm_stopped"), ...session, run_id: text,
+    verified_stopped: z.literal(true), evidence: text }),
   z.strictObject({ action: z.literal("inspect"), ...session, run_id: text }),
   z.strictObject({ action: z.literal("open"), ...session, instance_id: text, cwd: text }),
   z.strictObject({ action: z.literal("configure"), ...session, settings: changes }),
@@ -39,6 +41,7 @@ function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks
     case "start": return app.start(id);
     case "stop": return app.stop(id);
     case "cancel": return app.cancel(id, op.run_id);
+    case "confirm_stopped": return app.confirmStopped(id, op.run_id, op.evidence);
     case "inspect": return app.inspect(id, op.run_id);
     case "discover": return app.discover(id, op.offset);
     case "send": return app.send(id, op.message);
@@ -147,7 +150,14 @@ export async function serve(options: Parameters<typeof startApplication>[0]) {
   };
 }
 
-async function client(directory: string, body?: object) {
+function completed(line: string) {
+  try {
+    const result = JSON.parse(line);
+    return ["finished", "duplicate"].includes(result.type) && result.status === "completed";
+  } catch { return false; }
+}
+
+async function client(directory: string, body?: { action: string }) {
   const req = request({ socketPath: socketPath(directory), agent: false,
     path: body ? "/" : "/events", method: body ? "POST" : "GET" });
   const response = once(req, "response");
@@ -164,10 +174,17 @@ async function client(directory: string, body?: object) {
       partial = lines.pop()!;
       if (lines.length) last = lines.at(-1)!;
     }
-    if (partial || !last || !["finished", "duplicate"].includes(JSON.parse(last).type)) process.exitCode = 1;
+    if (partial || !completed(last)) process.exitCode = 1;
     return;
   }
-  for await (const chunk of res) process.stdout.write(chunk);
+  if (body?.action === "run") {
+    let line = "";
+    for await (const chunk of res.setEncoding("utf8")) line += chunk;
+    if (!completed(line)) process.exitCode = 1;
+    process.stdout.write(line);
+  } else {
+    for await (const chunk of res) process.stdout.write(chunk);
+  }
   if (body) process.stdout.write("\n");
 }
 
@@ -180,7 +197,9 @@ if (import.meta.main) {
       const instances = JSON.parse(process.env.AGORA_INSTANCES ?? "{}");
       const communication = JSON.parse(process.env.AGORA_COMMUNICATION ?? "{}");
       const grants = process.env.AGORA_ACTIONS === undefined ? undefined : JSON.parse(process.env.AGORA_ACTIONS);
-      const ready = serve({ directory, instances, communication, tools: { grants }, logDirectory: process.env.AGORA_LOG_DIR });
+      // Only the private management socket accepts explicit operator attestations.
+      const verifyStop = process.env.AGORA_ALLOW_RECOVERY === "1" ? () => true : undefined;
+      const ready = serve({ directory, instances, communication, tools: { grants }, verifyStop, logDirectory: process.env.AGORA_LOG_DIR });
       let stopping = false;
       async function stop() {
         if (stopping) return;

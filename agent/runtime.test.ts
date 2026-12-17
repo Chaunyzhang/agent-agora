@@ -163,7 +163,31 @@ test("独立进程在外部调用中退出，重启只恢复已知事实", async
   assert.equal(rt.inspect("r")?.released_at, null);
   await assert.rejects(rt.run({ ...request, run_id: "new" }), /session_uncertain/);
   assert.equal((await rt.run(request)).status, "unknown");
+  assert.throws(() => rt.confirmStopped("s", "r", "proof-1"), /forbidden/);
   rt.close();
+  const verified = new AgentRuntime(path, driversForRecovery(), {
+    verifyStop: (id, run, ref) => id === "s" && run === "r" && ref === "proof-1",
+  });
+  try {
+    assert.throws(() => verified.confirmStopped("s", "r", "other"), /forbidden/);
+    assert.throws(() => verified.confirmStopped("other", "r", "proof-1"), /recovery_conflict/);
+    const receipt = verified.confirmStopped("s", "r", "proof-1");
+    assert.ok(receipt.released_at);
+    assert.equal(receipt.status, "unknown");
+    assert.equal(receipt.error_code, "interrupted");
+    assert.equal((await verified.run(request)).type, "duplicate");
+    assert.equal((await verified.run({ ...request, run_id: "next" })).status, "completed");
+    assert.throws(() => verified.confirmStopped("s", "r", "proof-1"), /recovery_conflict/);
+  } finally { await verified.close(); }
+  const reopened = new AgentRuntime(path, driversForRecovery());
+  try {
+    assert.equal(reopened.inspect("r")?.release_ref, "proof-1");
+    assert.equal(reopened.inspect("r")?.status, "unknown");
+    assert.equal(reopened.latest("s")?.run_id, "next");
+  } finally { await reopened.close(); }
+  function driversForRecovery() {
+    return instances(async ctx => { assert.equal(ctx.run.run_id, "next"); return { status: "completed" }; });
+  }
 });
 
 test("超时收到本轮停止回执，旧任务结果不变，重开仍能沿用原会话", async t => {

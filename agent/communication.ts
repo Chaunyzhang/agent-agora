@@ -54,7 +54,12 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
     read: (id, message) => get(id).peer.read(message),
     send: (id, packet) => get(id).peer.send(packet),
   }, { ...options, defaults: directActions.map(d => d.id) });
-  if (options?.grants !== undefined) control.configure(options.grants);
+  let defaultScope = options?.grants === undefined && !options?.authorize;
+  function configureActions(grants: Configuration) {
+    control.configure(grants);
+    defaultScope = false;
+  }
+  if (options?.grants !== undefined) configureActions(options.grants);
   const mcp = await startTools(token => keys.get(token));
   let closed = false;
 
@@ -163,7 +168,8 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
       await Promise.all([receiving, retiring, channel?.drain()]);
     }
     const bound = control.bind(address, active);
-    keys.set(ticket, { ...tools, read, bound, legacy: options === undefined ? tools.list : undefined });
+    keys.set(ticket, { ...tools, read, bound, legacy: options === undefined,
+      presence: offset => defaultScope ? tools.list(offset) : undefined });
     members.set(address, {
       key: ticket, stop: leave,
       describe() {
@@ -179,7 +185,7 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
   }
   const toolNames = (id: string) => menu(get(id).peer).map(t => t.name);
   return {
-    join, toolNames, configureActions: control.configure,
+    join, toolNames, configureActions,
     contact: (id: string) => ({ url: mcp.url, token: get(id).key }),
     claudeToolsFor: (s: Session) => toolNames(s.session_id).map(name => "mcp__agora__" + name),
     has: (id: string) => members.has(id),

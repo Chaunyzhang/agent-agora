@@ -23,6 +23,7 @@ export type Outcome =
   | { status: "completed" | "cancelled" }
   | { status: "failed" | "unknown"; code:
       "unsupported" | "command_as_text" | "unavailable" | "authentication_required" | "resume_unavailable" | "session_mismatch" |
+      "command_not_found" | "permission_denied" | "protocol_mismatch" | "process_exited" |
       "provider_error" | "limit" | "refused" | "disconnected" | "timeout" | "cancel_unconfirmed" | "control_unconfirmed" | "cleanup_unconfirmed" };
 
 type Correlation = Pick<Run, "session_id" | "run_id">;
@@ -32,7 +33,7 @@ export type RunEvent = (Correlation & Update) | Finished;
 // Diagnostics have no access to the prompt, output, native reference or tool arguments.
 export type AgentObservation = Readonly<{
   at: string;
-  operation: "agent.connected" | "agent.disconnected" | "agent.run" | "agent.control";
+  operation: "agent.connected" | "agent.connect_failed" | "agent.disconnected" | "agent.run" | "agent.control";
   sessionId?: string;
   runId?: string;
   status?: "running" | Outcome["status"];
