@@ -41,6 +41,7 @@ export type AgentObservation = Readonly<{
 }>;
 export type Permission = { tool: string; input: unknown };
 export type Hooks = {
+  timeoutMs?: number; // Execution budget, independent of the prompt and its idempotency key.
   onEvent?(event: RunEvent): void;
   approve?(request: Correlation & Permission, signal: AbortSignal): Promise<boolean>;
 };

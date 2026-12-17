@@ -81,6 +81,13 @@ for await (const line of lines) {
         update: { sessionUpdate: "compaction_update", compactionId: "c", status: "completed" } } });
       chunk("private control response");
       finish("end_turn");
+    } else if (text === "segments") {
+      chunk("a"); chunk("b");
+      send({ method: "session/update", params: { sessionId, update: {
+        sessionUpdate: "tool_call", toolCallId: "x", title: "test", rawInput: { private: "hidden" },
+      } } });
+      chunk("c"); chunk("d");
+      finish("end_turn");
     } else if (text === "stop") chunk("partial");
     else if (text === "report-pid") chunk(String(process.pid));
     else if (text === "disconnect") { chunk("partial"); process.exit(17); }

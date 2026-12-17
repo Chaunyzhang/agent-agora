@@ -33,6 +33,7 @@ await b.invoke("reply", { reply_to: first.id, content: "收到" });
 `startApplication({ directory, instances, tools: { actions, grants, authorize, observe } })` 负责装配。命令行启动后台时可用 `AGORA_ACTIONS` 传入与上面 `configure` 相同结构的 JSON。未提供授权配置时，已加入通信的会话默认延续发现、发送和回复的能力。传入配置后，未列出的会话和动作均关闭。可用 `app.configureActions(grants)` 整体替换，旧凭证发起的新请求也会重新检查。工具清单是否在原连接里刷新由外部 Agent 决定。
 
 - 直接提供 `discover`、`send`、`reply` 中该会话获准使用的项。加入至少一个扩展动作后，额外提供 `search_tools` 和 `call_tool` 两个固定入口。没有启用的扩展不会出现在搜索结果里。
+- 常驻应用提供可选扩展 `presence`，显式授权后通过 `call_tool` 调用。分页与可见范围沿用发现接口，额外报告连接、执行和收件状态，隐藏执行详情及模型清单。默认不开启。只授予 `discover` 时，兼容的 `list_sessions` 也不提供这些状态。
 - 扩展用 `defineAction` 声明稳定的 `id`、`name`、`description`、`category`、Zod 的 `input` 和 `output`，以及 `prepare`。输入使用严格对象，输出使用可序列化结构。扩展需由受信的宿主注册，并在会话配置中明确启用。动作获得的参数来自 `input` 校验，输出不符合声明则返回 `invalid_result`，不会自动重做。
 - 搜索支持中英文关键词和精确 ID。每次最多返回 10 项，MCP 结果预算为 8000 个 UTF-8 字节。用 `next` 作为下一次的 `offset`。单个定义超限时只提供带 `abbreviated` 标志的摘要，不截断 JSON。整个目录保存在进程内，不会自动写入提示词。
 - 执行扩展时传入 `{"name":"动作编号","arguments":{}}`。通用入口按真实动作及目标检查权限，禁止递归调用工具入口。Skill 可以引用动作编号，不参与授权。

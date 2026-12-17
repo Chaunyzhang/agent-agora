@@ -15,6 +15,9 @@ const session = { session_id: text };
 const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("list") }),
   z.strictObject({ action: z.literal("gateway") }),
+  z.strictObject({ action: z.literal("describe"), instance_id: text }),
+  z.strictObject({ action: z.literal("control"), ...session, run_id: text,
+    control: z.enum(["model", "compact"]), value: text.optional() }),
   z.strictObject({ action: z.literal("cancel"), ...session, run_id: text }),
   z.strictObject({ action: z.literal("confirm_stopped"), ...session, run_id: text,
     verified_stopped: z.literal(true), evidence: text }),
@@ -27,18 +30,23 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("read"), ...session, message_id: text }),
   z.strictObject({ action: z.literal("run"), ...session, run_id: text, input: z.string(),
     allow_communication: z.boolean().optional(), stream: z.boolean().optional(),
+    timeout_ms: z.number().int().min(1).max(2 ** 31 - 1).optional(),
+    attachments: z.array(z.strictObject({ name: text, uri: text })).optional(),
+    include_activity: z.boolean().optional(),
     preview_interval_ms: z.number().int().min(0).max(1000).optional() }),
 ]);
 
 function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks["onEvent"]) {
   if (op.action === "list") return app.list();
   if (op.action === "gateway") return app.gateway();
+  if (op.action === "describe") return app.describe(op.instance_id);
   const id = op.session_id;
   switch (op.action) {
     case "open": return app.open(id, op.instance_id, op.cwd);
     case "configure": return app.configure(id, op.settings);
     case "status": return app.status(id);
     case "start": return app.start(id);
+    case "control": return app.control({ session_id: id, run_id: op.run_id, action: op.control, value: op.value });
     case "stop": return app.stop(id);
     case "cancel": return app.cancel(id, op.run_id);
     case "confirm_stopped": return app.confirmStopped(id, op.run_id, op.evidence);
@@ -47,7 +55,7 @@ function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks
     case "send": return app.send(id, op.message);
     case "read": return app.read(id, op.message_id);
     case "run": return app.run(id, op.run_id, op.input, {
-      onEvent,
+      onEvent, timeoutMs: op.timeout_ms, attachments: op.attachments,
       approve: async ({ tool, input }) => {
         const call = input as { server?: string; tool?: string };
         return op.allow_communication === true && call?.server === "agora" && tool === "agora: " + call.tool &&
@@ -107,7 +115,7 @@ export async function serve(options: Parameters<typeof startApplication>[0]) {
         // Only the requester sees the text. A slow/disconnected observer cannot cancel the run.
         res.setHeader("content-type", "application/x-ndjson");
         let muted = false;
-        const preview = previews(event => {
+        const write: NonNullable<Hooks["onEvent"]> = event => {
           if (res.destroyed || muted) return;
           const line = JSON.stringify(event) + "\n";
           // After a missed delta the preview can no longer be reconstructed. Keep the full result.
@@ -116,8 +124,14 @@ export async function serve(options: Parameters<typeof startApplication>[0]) {
             return;
           }
           res.write(line);
-        }, op.preview_interval_ms);
-        const result = await Promise.resolve(dispatch(app, op, preview.push)).finally(preview.flush);
+        };
+        const preview = previews(write, op.preview_interval_ms);
+        const result = await Promise.resolve(dispatch(app, op, event => {
+          if (op.include_activity && event.type === "activity") {
+            preview.flush();
+            write(event);
+          } else preview.push(event);
+        })).finally(preview.flush);
         endStream(res, result);
       } else {
         const result = await dispatch(app, op);
@@ -177,7 +191,7 @@ async function client(directory: string, body?: { action: string }) {
     if (partial || !completed(last)) process.exitCode = 1;
     return;
   }
-  if (body?.action === "run") {
+  if (body?.action === "run" || body?.action === "control") {
     let line = "";
     for await (const chunk of res.setEncoding("utf8")) line += chunk;
     if (!completed(line)) process.exitCode = 1;
@@ -199,7 +213,10 @@ if (import.meta.main) {
       const grants = process.env.AGORA_ACTIONS === undefined ? undefined : JSON.parse(process.env.AGORA_ACTIONS);
       // Only the private management socket accepts explicit operator attestations.
       const verifyStop = process.env.AGORA_ALLOW_RECOVERY === "1" ? () => true : undefined;
-      const ready = serve({ directory, instances, communication, tools: { grants }, verifyStop, logDirectory: process.env.AGORA_LOG_DIR });
+      const allowControl = process.env.AGORA_ALLOW_CONTROL === "1" ? () => true : undefined;
+      const budget = process.env.AGORA_RUN_TIMEOUT_MS;
+      const ready = serve({ directory, instances, communication, tools: { grants }, verifyStop, allowControl,
+        runTimeoutMs: budget === undefined ? undefined : Number(budget), logDirectory: process.env.AGORA_LOG_DIR });
       let stopping = false;
       async function stop() {
         if (stopping) return;

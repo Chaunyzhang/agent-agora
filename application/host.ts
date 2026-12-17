@@ -8,7 +8,8 @@ import { acp } from "../agent/adapters/acp.ts";
 import { claudeSdk } from "../agent/adapters/claude-sdk.ts";
 import { startCommunication, type ToolOptions } from "../agent/communication.ts";
 import { AgentRuntime } from "../agent/runtime.ts";
-import type { Adapter, Session } from "../agent/contract.ts";
+import { presence } from "../interaction/actions/presence.ts";
+import type { Adapter, Control, Session } from "../agent/contract.ts";
 import { manage, type Manager } from "./manager.ts";
 import { Settings } from "./settings.ts";
 
@@ -38,9 +39,15 @@ function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<type
 export async function startApplication(options: {
   directory: string; instances: z.infer<typeof profiles>; logDirectory?: string; communication?: Communication;
   tools?: ToolOptions;
+  runTimeoutMs?: number;
+  allowControl?: (session: Session, request: Control) => boolean;
   verifyStop?: (sessionId: string, runId: string, evidence: string) => boolean;
 }) {
   const { directory } = options;
+  const { runTimeoutMs } = options;
+  if (runTimeoutMs !== undefined && (!Number.isInteger(runTimeoutMs) || runTimeoutMs < 1 || runTimeoutMs > 2 ** 31 - 1)) {
+    throw new Error("invalid_timeout");
+  }
   const config = profiles.safeParse(options.instances);
   if (!config.success) throw new Error("invalid_instances");
   const access = applicationAccess(options.communication);
@@ -65,8 +72,10 @@ export async function startApplication(options: {
       database: join(directory, "messages.sqlite3"), authenticate: access.authenticate, observe: log?.observe,
     });
     cleanup.push(() => gateway.close());
+    const actions = options.tools?.actions ?? [];
     const chat = await startCommunication(gateway.url, access.addresses, {
-      ...options.tools, observe: event => {
+      ...options.tools, actions: actions.some(a => a.id === presence.id) ? actions : [...actions, presence],
+      observe: event => {
         log?.observe(event);
         return options.tools?.observe?.(event);
       },
@@ -75,13 +84,13 @@ export async function startApplication(options: {
     cleanup.push(() => runtime?.close(), () => chat.close());
     let manager: Manager | undefined;
     runtime = new AgentRuntime(join(directory, "runtime.sqlite3"), drivers(config.data, chat), {
-      verifyStop: options.verifyStop,
+      verifyStop: options.verifyStop, allowControl: options.allowControl,
       observe(event) {
         if (event.operation === "agent.disconnected") manager?.disconnected(event.sessionId);
         log?.observe(event);
       },
     });
-    manager = manage(runtime, settings, chat, gateway.url, access, directory);
+    manager = manage(runtime, settings, chat, gateway.url, access, directory, runTimeoutMs);
     const { restore, drain, disconnected, ...api } = manager;
     cleanup.push(drain);
     await restore();

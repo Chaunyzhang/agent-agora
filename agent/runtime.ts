@@ -212,6 +212,8 @@ export class AgentRuntime {
       catch { /* An unavailable policy cannot authorize a change. */ }
       if (!allowed) throw new Error("forbidden");
     } else if (run.attachments?.length && !driver.capabilities.attachments) throw new Error("unsupported_attachments");
+    const budget = hooks.timeoutMs ?? this.#timeout;
+    if (!Number.isInteger(budget) || budget <= 0 || budget > 2 ** 31 - 1) throw new Error("invalid_timeout");
     const prior = this.#store.start(run);
     if (prior) return { type: "duplicate" as const, ...prior };
 
@@ -288,7 +290,7 @@ export class AgentRuntime {
     const deadline = setTimeout(() => {
       timedOut = true;
       if (!requestStop()) expired.resolve({ status: "unknown", code: "timeout" });
-    }, this.#timeout);
+    }, budget);
     this.#active.set(run_id, requestStop);
 
     let result: Outcome;

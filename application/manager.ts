@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Hooks } from "../agent/contract.ts";
+import type { Control, Hooks, Run } from "../agent/contract.ts";
 import type { AgentRuntime } from "../agent/runtime.ts";
 import type { startCommunication } from "../agent/communication.ts";
 import type { Changes, Settings, SettingsRow } from "./settings.ts";
@@ -18,7 +18,7 @@ export function reason(error: unknown) {
 }
 
 export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, url: string,
-  access: ReturnType<typeof applicationAccess>, directory: string) {
+  access: ReturnType<typeof applicationAccess>, directory: string, runTimeoutMs?: number) {
   const members = new Map<string, { token: string; member: Member; inbox?: Inbox }>();
   const failures = new Map<string, string>();
   const pending = new Map<string, Promise<unknown>>();
@@ -42,8 +42,9 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
   }
 
   function status(id: string) {
-    const info = describe({ ...runtime.session(id), ...runtime.status(id) }, settings.get(id));
-    return { ...info, last_run: runtime.latest(id) };
+    const live = runtime.status(id);
+    const info = describe({ ...runtime.session(id), ...live }, settings.get(id));
+    return { ...info, resume: live.resume, actions: live.actions, last_run: runtime.latest(id) };
   }
 
   function current(id: string) {
@@ -136,7 +137,12 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
         created_at: row.created_at, ...describe(row, get(row.session_id)),
       }));
     },
-    status: (id: string) => status(id),
+    status,
+    describe: (instance: string) => runtime.describe(instance),
+    control(request: Control) {
+      const op = { ...request };
+      return exclusive(op.session_id, () => runtime.control(op));
+    },
     watch(observer: (event: Event) => void) {
       observers.add(observer);
       return () => { observers.delete(observer); };
@@ -200,10 +206,11 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       const run = runtime.inspect(run_id);
       return { requested: run?.session_id === id && run.status === "running" && runtime.cancel(run_id) };
     },
-    run(id: string, run_id: string, input: string, hooks?: Hooks) {
+    run(id: string, run_id: string, input: string, options: Hooks & Pick<Run, "attachments"> = {}) {
+      const { attachments, timeoutMs = runTimeoutMs, ...hooks } = options;
       return exclusive(id, async () => {
         if (!runtime.status(id).connected) throw new Error("offline");
-        const result = runtime.run({ session_id: id, run_id, input }, hooks);
+        const result = runtime.run({ session_id: id, run_id, input, attachments }, { ...hooks, timeoutMs });
         changed(id);
         return result;
       });
