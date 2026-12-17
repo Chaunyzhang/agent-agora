@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { Hooks } from "../agent/contract.ts";
 import { previews } from "../agent/gateway-client.ts";
-import { outgoing, SendError } from "../agent/mcp.ts";
+import { outgoing, SendError } from "../agent/packet.ts";
 import { startApplication, type Application } from "./host.ts";
 import { reason } from "./manager.ts";
 import { changes } from "./settings.ts";
@@ -48,7 +48,7 @@ function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks
       approve: async ({ tool, input }) => {
         const call = input as { server?: string; tool?: string };
         return op.allow_communication === true && call?.server === "agora" && tool === "agora: " + call.tool &&
-          (call.tool === "list_sessions" || call.tool === "send_message");
+          typeof call.tool === "string" && app.toolNames(id).includes(call.tool);
       },
     });
   }
@@ -179,7 +179,8 @@ if (import.meta.main) {
     if (action === "serve") {
       const instances = JSON.parse(process.env.AGORA_INSTANCES ?? "{}");
       const communication = JSON.parse(process.env.AGORA_COMMUNICATION ?? "{}");
-      const ready = serve({ directory, instances, communication, logDirectory: process.env.AGORA_LOG_DIR });
+      const grants = process.env.AGORA_ACTIONS === undefined ? undefined : JSON.parse(process.env.AGORA_ACTIONS);
+      const ready = serve({ directory, instances, communication, tools: { grants }, logDirectory: process.env.AGORA_LOG_DIR });
       let stopping = false;
       async function stop() {
         if (stopping) return;

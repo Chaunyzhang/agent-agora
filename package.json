@@ -7,10 +7,10 @@
     "start": "node gateway.ts",
     "app": "node application/api.ts",
     "test:application:live": "node --test --test-reporter=spec application/live.ts",
-    "test": "node --test --test-reporter=spec message-log.test.ts gateway.test.ts agent/*.test.ts application/*.test.ts",
+    "test": "node --test --test-reporter=spec message-log.test.ts gateway.test.ts agent/*.test.ts application/*.test.ts interaction/*.test.ts",
     "test:opencode": "AGORA_TEST_AGENT=opencode node --test --test-reporter=spec agent/bridge.test.ts",
     "test:live": "node --test --test-reporter=spec agent/roundtrip.ts",
-    "typecheck": "tsc --noEmit --strict --module nodenext --target es2024 --allowImportingTsExtensions --erasableSyntaxOnly --types node message-log.test.ts gateway.test.ts gateway.ts agent/*.ts agent/adapters/*.ts agent/fixtures/*.ts application/*.ts"
+    "typecheck": "tsc --noEmit --strict --module nodenext --target es2024 --allowImportingTsExtensions --erasableSyntaxOnly --types node message-log.test.ts gateway.test.ts gateway.ts agent/*.ts agent/adapters/*.ts agent/fixtures/*.ts application/*.ts interaction/*.ts interaction/actions/*.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.15.0",

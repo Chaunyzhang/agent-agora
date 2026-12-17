@@ -94,8 +94,8 @@ test("three online Codex sessions, live MCP, offline delivery and full applicati
   }
   async function turn(from: string, to: string, seq: number, token: string, recall = false) {
     const body = recall ? "the exact 8-character code you sent in your previous turn, from memory" : token;
-    const input = "Use ONLY the agora MCP tools. First use list_sessions and locate the exact title '" +
-      title(to) + "'. Call send_message ONCE to that address with content equal to " + body +
+    const input = "Use ONLY the agora MCP tools. First use discover and locate the exact title '" +
+      title(to) + "'. Call send ONCE to that address with content equal to " + body +
       ". No prefix, spaces, quotes or punctuation. Do not call shell or other tools. Finish after stored.";
     const result = await host.post("run", { session_id: from, run_id: randomUUID(), input, allow_communication: true });
     report("Codex " + from[0] + " " + result.status + ("code" in result && result.code ? " " + result.code : ""));
@@ -163,14 +163,14 @@ test("three online Codex sessions, live MCP, offline delivery and full applicati
     const turns = await Promise.all(ids.map(async (from, i) => {
       const to = from === c ? a : c;
       const run_id = randomUUID();
-      const input = "Use ONLY the agora send_message tool. Call it once now with to=" + to +
+      const input = "Use ONLY the agora send tool. Call it once now with to=" + to +
         " and content=" + challenges[i] + " exactly. The address is verified. Do not list sessions. " +
         "If denied, stop immediately without retrying or using any other tools.";
       return app.run(from, run_id, input, {
         approve: async request => {
           const call = request.input as { server?: string; tool?: string; arguments?: { to?: string; content?: string } };
-          if (request.session_id !== from || request.run_id !== run_id || request.tool !== "agora: send_message" ||
-              call?.server !== "agora" || call.tool !== "send_message" ||
+          if (request.session_id !== from || request.run_id !== run_id || request.tool !== "agora: send" ||
+              call?.server !== "agora" || call.tool !== "send" ||
               call.arguments?.to !== to || call.arguments.content !== challenges[i]) return false;
           approvals[i]++;
           report("approval " + from[0] + " -> " + to[0] + (from === b ? " denied" : " allowed once"));

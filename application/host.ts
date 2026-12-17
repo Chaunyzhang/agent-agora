@@ -6,7 +6,7 @@ import { startGateway } from "../gateway-server.ts";
 import { runtimeLog } from "../runtime-log.ts";
 import { acp } from "../agent/adapters/acp.ts";
 import { claudeSdk } from "../agent/adapters/claude-sdk.ts";
-import { startCommunication } from "../agent/communication.ts";
+import { startCommunication, type ToolOptions } from "../agent/communication.ts";
 import { AgentRuntime } from "../agent/runtime.ts";
 import type { Adapter, Session } from "../agent/contract.ts";
 import { manage, type Manager } from "./manager.ts";
@@ -29,7 +29,7 @@ function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<type
       ...profile, env, mcpServers: s => joined(s) ? chat.acpServers(s) : [],
     }) : claudeSdk({
       ...profile, env, mcpServers: s => joined(s) ? chat.claudeServers(s) : {},
-      allowedTools: s => joined(s) ? chat.claudeTools : [],
+      allowedTools: s => joined(s) ? chat.claudeToolsFor(s) : [],
     }));
   }
   return adapters;
@@ -37,6 +37,7 @@ function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<type
 
 export async function startApplication(options: {
   directory: string; instances: z.infer<typeof profiles>; logDirectory?: string; communication?: Communication;
+  tools?: ToolOptions;
 }) {
   const { directory } = options;
   const config = profiles.safeParse(options.instances);
@@ -63,7 +64,12 @@ export async function startApplication(options: {
       database: join(directory, "messages.sqlite3"), authenticate: access.authenticate, observe: log?.observe,
     });
     cleanup.push(() => gateway.close());
-    const chat = await startCommunication(gateway.url, access.addresses);
+    const chat = await startCommunication(gateway.url, access.addresses, {
+      ...options.tools, observe: event => {
+        log?.observe(event);
+        return options.tools?.observe?.(event);
+      },
+    });
     let runtime: AgentRuntime | undefined;
     cleanup.push(() => runtime?.close(), () => chat.close());
     let manager: Manager | undefined;
@@ -77,7 +83,8 @@ export async function startApplication(options: {
     const { restore, drain, disconnected, ...api } = manager;
     cleanup.push(drain);
     await restore();
-    return { ...api, close: () => closing ??= shutdown() };
+    return { ...api, contact: chat.contact, toolNames: chat.toolNames, configureActions: chat.configureActions,
+      close: () => closing ??= shutdown() };
   } catch (error) {
     await shutdown();
     throw error;

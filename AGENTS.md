@@ -20,6 +20,8 @@
 
 由 Agent 或人决定要和谁交流、说什么。基础设施按地址、权限和外部明确配置的规则执行。需要智能判断的协调者也作为参与者接入。
 
+平台动作在 `interaction/` 定义。会话 MCP、通信 CLI 和兼容命令均调用同一份会话授权和参数校验。新增动作通过目录和宿主配置接入。禁止给受限 Agent 额外提供管理套接字、网关凭证或绕过动作检查的发送入口。
+
 ## 消息内核已锁止
 
 - 自动摘要校验覆盖 `message-log.ts`，包括 `messages` 八字段表、开库和关闭、追加、按条件读取与查询最新序号。地址按原文匹配，`meta` 原样保存。同一 ID 和相同内容返回原记录，任一输入字段不同则拒绝。
@@ -29,11 +31,11 @@
 
 ## 底层实现已锁止
 
-以下 24 个文件的统一验收基线为 Git 注释标签 `core/foundation-reliability-locked-20261216`。本次重新锁止 `agent/communication.ts`、`agent/gateway-client.ts` 和 `application/api.ts`，其余 21 个文件保持不变。再次修改其中任一文件前，需由用户明确解锁。消息内核的源码摘要校验继续生效。
+以下 25 个文件的统一验收基线为 Git 注释标签 `core/foundation-tools-locked-20261216`。重新锁止 `agent/mcp.ts`、`agent/contact.ts`、`agent/communication.ts`、`application/host.ts`、`application/api.ts`，从 MCP 中移出的共用消息定义 `agent/packet.ts` 一同纳入基线。原有其余 19 个文件保持不变。再次修改其中任一文件前，需由用户明确解锁。消息内核的源码摘要校验继续生效。
 
 - 消息、网关和运行日志包括 `message-log.ts`、`gateway.ts`、`gateway-server.ts`、`gateway-router.ts`、`allow-list.ts`、`observation.ts`、`runtime-log.ts`。
 - Agent 运行管理和适配器包括 `agent/contract.ts`、`agent/runtime.ts`、`agent/session-store.ts`、`agent/adapters/acp.ts`、`agent/adapters/claude-sdk.ts`、`agent/adapters/child.ts`、`agent/adapters/environment.ts`。
-- 通信接入包括 `agent/gateway-client.ts`、`agent/inbox.ts`、`agent/communication.ts`、`agent/contact.ts`、`agent/mcp.ts`。
+- 通信接入包括 `agent/gateway-client.ts`、`agent/inbox.ts`、`agent/communication.ts`、`agent/contact.ts`、`agent/mcp.ts`、`agent/packet.ts`。
 - 常驻应用包括 `application/access.ts`、`application/api.ts`、`application/host.ts`、`application/manager.ts`、`application/settings.ts`。
 - 网关推送到订阅连接。由外部应用提供收件地址与会话的对应关系，并显式发起执行。仅订阅、收到流式预览或读到历史记录都不授权执行。
 - 外部程序通过公开接口决定排队顺序、打断资格和唤醒条件。取消请求被接受后，仍需核实执行已停止并解除占用，再交给同一会话处理下一条消息。

@@ -132,9 +132,11 @@ try {
 
 ## 会话之间的通信
 
-通信由外层程序按需挂载。只运行 `npm start` 仍然只会启动网关。完整接线示例见 `agent/roundtrip.ts`。
+应用后台按会话提供 `discover`、`send` 和 `reply`。可通过 `AGORA_ACTIONS` 单独配置动作权限，例如 `{"sessions":[{"session_id":"A","enabled":["discover","send","reply"]},{"session_id":"B","enabled":["discover","reply"]}]}`。有扩展动作时会提供按需搜索和调用。详见[动作授权、CLI 批量调用与恢复](interaction/README.md)。
 
-1. 用 `await startCommunication(gateway.url)` 创建一个本机通信服务 `chat`。给 ACP 的可选 `mcpServers` 传 `chat.acpServers`，给 Claude SDK 传 `chat.claudeServers` 和 `allowedTools: chat.claudeTools`。这两个函数按会话提供原生配置，也可以自行组合其他 MCP 服务。配置在新建和重新连接时读取，常驻连接变更配置需要空闲时先 `release`。未配置时沿用原行为。ACP 需要对方声明 HTTP MCP 能力，工具审批仍由调用方逐次授权。
+通信由外层程序按需挂载。只运行 `npm start` 仍然只会启动网关。应用接线与真实测试见 `application/tools.live.ts`。下文是独立使用通信模块的兼容接法，见 `agent/roundtrip.ts`。
+
+1. 用 `await startCommunication(gateway.url)` 创建一个本机通信服务 `chat`。给 ACP 的可选 `mcpServers` 传 `chat.acpServers`，给 Claude SDK 传 `chat.claudeServers` 和 `allowedTools: chat.claudeTools`。这两个函数按会话提供原生配置，也可以自行组合其他 MCP 服务。配置在新建和重新连接时读取，常驻连接变更配置需要空闲时先 `release`。省略第三个参数保留原工具清单。要使用动作目录，可传 `startCommunication(gateway.url, addresses, { actions, grants })` 并将 `chat.claudeToolsFor` 传给 `allowedTools`。ACP 需要对方声明 HTTP MCP 能力，工具审批仍由调用方逐次授权。
 2. 先用 `runtime.open` 登记会话，再在连接前用 `chat.join(runtime, session_id, { token, title, targets })` 加入。会话直连仍以内部会话 ID 为地址。网关凭证须对应此地址并允许读取自身。可选的标题用于区分同品牌会话，`targets` 限制发送范围，省略 `discover` 时沿用它限制发现范围。默认面向本服务内其他已加入的地址。网关仍按自己的权限检查每次写入。
 3. 每个会话获得独立的临时 MCP 凭证，只在本机使用。只向受信的本机调用者提供返回对象的 `mcp.url` 和 `mcp.token`。网关令牌留在宿主。执行 `await member.leave()` 使本次加入的 MCP 凭证失效。退出时依次关闭通信服务、运行管理和网关。
 
@@ -188,7 +190,7 @@ npm run --silent app -- stop '{"session_id":"B"}'
 - `open` 登记固定的会话绑定，`list` 列出运行库中全部会话，`status` 接受 `session_id`。只有加入通信的会话出现在其他成员的 `discover` 里。使用 `configure` 修改部分设置，传 `title: null` 恢复无标题。已加入的会话将标题提供给通信发现。
 - `auto_start` 只控制后台启动时的行为。手动启动后保持运行，手动停止保留设置及通信成员资格。关闭 `join_communication` 会退出通信。切换加入状态需要重新加载 MCP 工具，空闲且可恢复时后台自动重连，忙碌或不支持恢复时会明确报错。改标题不需要重连。
 - `watch` 推送初始快照和逐行 JSON 事件。`changed` 指示重新读取对应会话的状态，`received` 含消息 ID、序号和补收标记。使用 `read` 并传入 `session_id` 与 `message_id` 查询收件正文。离线成员的信件保存在网关，启动时先补收再实时订阅。应用的游标只记录收件进度，查询、补收和流式片段均不授权执行。
-- `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，可用 `allow_communication: true` 仅允许这次调用中的两个通信工具。Claude SDK 在加入通信时挂载并允许这两个工具。其他本机工具权限由外部 Agent 自己管理。
+- `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，`allow_communication: true` 仅放行本次调用中该会话的通信工具入口。Claude SDK 在加入通信时按会话挂载工具。两条路径都要通过实际动作和目标检查。其他本机工具权限由外部 Agent 自己管理。
 - 受信的管理程序可用 `cancel` 同时指定 `session_id` 和原调用的 `run_id`。`requested: true` 仅表示已请求中止，仍需等待原 `run` 的回执并确认会话已解除占用。`stop` 仍用于关闭空闲会话。Agent 的 MCP 工具没有取消权限。
 - 使用同一目录和实例配置重启。实例配置、临时凭证及连接状态均不写入设置表。单个会话恢复失败时检查该行的 `error`，其余会话仍可使用。排除订阅故障后可显式再次 `start`。如需记录运行事件可设置 `AGORA_LOG_DIR`。
 
@@ -216,5 +218,7 @@ npm run --silent app -- stop '{"session_id":"B"}'
 ### 数据和验证
 
 `application.sqlite3` 只保存有自定义设置的 `session_settings(session_id, title, auto_start, join_communication)`。会话绑定与运行记录归 `runtime.sqlite3`，消息归 `messages.sqlite3`，每个收件地址独立保存游标。应用通过运行管理的只读 `listSessions()` 获取会话。应用不会扫描或搬运其他目录里的数据库。
+
+`node --test --test-reporter=spec application/tools.live.ts` 会调用真实的 Codex 和 Claude，检查搜索、回复及 Claude SDK 上下文计数，需要登录，可能产生费用。
 
 `npm test` 包含独立后台进程的回归测试。显式执行 `npm run test:application:live` 会通过已登录的 Codex 调用在线模型，创建三个原生会话、验证互发和跨进程恢复。可设置 `CODEX_ACP` 和 `CODEX_PATH` 指定桥接程序与 Codex 可执行文件。测试清理临时应用数据，原生会话历史由 Codex 自行维护。
