@@ -1,0 +1,27 @@
+{
+  "name": "agent-agora",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.16" },
+  "scripts": {
+    "start": "node gateway.ts",
+    "app": "node application/api.ts",
+    "test:application:live": "node --test --test-reporter=spec application/live.ts",
+    "test": "node --test --test-reporter=spec message-log.test.ts gateway.test.ts agent/*.test.ts application/*.test.ts",
+    "test:opencode": "AGORA_TEST_AGENT=opencode node --test --test-reporter=spec agent/bridge.test.ts",
+    "test:live": "node --test --test-reporter=spec agent/roundtrip.ts",
+    "typecheck": "tsc --noEmit --strict --module nodenext --target es2024 --allowImportingTsExtensions --erasableSyntaxOnly --types node message-log.test.ts gateway.test.ts gateway.ts agent/*.ts agent/adapters/*.ts agent/fixtures/*.ts application/*.ts"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.348",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.21.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/ws": "8.18.2",
+    "typescript": "6.0.3"
+  }
+}

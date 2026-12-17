@@ -1,0 +1,86 @@
+import { lstatSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { applicationAccess, type Communication } from "./access.ts";
+import { startGateway } from "../gateway-server.ts";
+import { runtimeLog } from "../runtime-log.ts";
+import { acp } from "../agent/adapters/acp.ts";
+import { claudeSdk } from "../agent/adapters/claude-sdk.ts";
+import { startCommunication } from "../agent/communication.ts";
+import { AgentRuntime } from "../agent/runtime.ts";
+import type { Adapter, Session } from "../agent/contract.ts";
+import { manage, type Manager } from "./manager.ts";
+import { Settings } from "./settings.ts";
+
+const text = z.string().min(1).refine(value => value.isWellFormed() && !value.includes("\0"));
+const env = z.record(text, z.string()).optional();
+export const profiles = z.record(text, z.discriminatedUnion("adapter", [
+  z.strictObject({ adapter: z.literal("acp"), agent: text, command: text, args: z.array(z.string()), env,
+    process_mode: z.enum(["auto", "isolated"]).optional() }),
+  z.strictObject({ adapter: z.literal("claude-sdk"), executable: text.optional(), model: text.optional(), env }),
+]));
+
+function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<typeof startCommunication>>) {
+  const adapters = new Map<string, Adapter>();
+  const joined = (s: Session) => chat.has(s.session_id);
+  for (const [id, profile] of Object.entries(config)) {
+    const env = { NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1", ...profile.env };
+    adapters.set(id, profile.adapter === "acp" ? acp({
+      ...profile, env, mcpServers: s => joined(s) ? chat.acpServers(s) : [],
+    }) : claudeSdk({
+      ...profile, env, mcpServers: s => joined(s) ? chat.claudeServers(s) : {},
+      allowedTools: s => joined(s) ? chat.claudeTools : [],
+    }));
+  }
+  return adapters;
+}
+
+export async function startApplication(options: {
+  directory: string; instances: z.infer<typeof profiles>; logDirectory?: string; communication?: Communication;
+}) {
+  const { directory } = options;
+  const config = profiles.safeParse(options.instances);
+  if (!config.success) throw new Error("invalid_instances");
+  const access = applicationAccess(options.communication);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(directory);
+  if (!stat.isDirectory() || (stat.mode & 0o077) || stat.uid !== process.getuid?.()) {
+    throw new Error("private_directory_required");
+  }
+  const log = options.logDirectory ? runtimeLog(options.logDirectory) : undefined;
+  const settings = new Settings(join(directory, "application.sqlite3"));
+  const cleanup: Array<() => unknown> = [() => settings.close(), () => log?.close()];
+  let closing: Promise<void> | undefined;
+  async function shutdown() {
+    const errors = [];
+    for (const release of cleanup.reverse()) {
+      try { await release(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, "cleanup_unconfirmed");
+  }
+  try {
+    const gateway = await startGateway({
+      database: join(directory, "messages.sqlite3"), authenticate: access.authenticate, observe: log?.observe,
+    });
+    cleanup.push(() => gateway.close());
+    const chat = await startCommunication(gateway.url, access.addresses);
+    let runtime: AgentRuntime | undefined;
+    cleanup.push(() => runtime?.close(), () => chat.close());
+    let manager: Manager | undefined;
+    runtime = new AgentRuntime(join(directory, "runtime.sqlite3"), drivers(config.data, chat), {
+      observe(event) {
+        if (event.operation === "agent.disconnected") manager?.disconnected(event.sessionId);
+        log?.observe(event);
+      },
+    });
+    manager = manage(runtime, settings, chat, gateway.url, access, directory);
+    const { restore, drain, disconnected, ...api } = manager;
+    cleanup.push(drain);
+    await restore();
+    return { ...api, close: () => closing ??= shutdown() };
+  } catch (error) {
+    await shutdown();
+    throw error;
+  }
+}
+export type Application = Awaited<ReturnType<typeof startApplication>>;

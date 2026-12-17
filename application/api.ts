@@ -1,0 +1,200 @@
+import { once } from "node:events";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
+import { createServer, request, type ServerResponse } from "node:http";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+import type { Hooks } from "../agent/contract.ts";
+import { previews } from "../agent/gateway-client.ts";
+import { outgoing, SendError } from "../agent/mcp.ts";
+import { startApplication, type Application } from "./host.ts";
+import { reason } from "./manager.ts";
+import { changes } from "./settings.ts";
+
+const text = z.string().min(1).refine(value => value.isWellFormed() && !value.includes("\0"));
+const session = { session_id: text };
+const command = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("list") }),
+  z.strictObject({ action: z.literal("gateway") }),
+  z.strictObject({ action: z.literal("cancel"), ...session, run_id: text }),
+  z.strictObject({ action: z.literal("inspect"), ...session, run_id: text }),
+  z.strictObject({ action: z.literal("open"), ...session, instance_id: text, cwd: text }),
+  z.strictObject({ action: z.literal("configure"), ...session, settings: changes }),
+  ...(["status", "start", "stop"] as const).map(action => z.strictObject({ action: z.literal(action), ...session })),
+  z.strictObject({ action: z.literal("discover"), ...session, offset: z.number().int().nonnegative().optional() }),
+  z.strictObject({ action: z.literal("send"), ...session, message: outgoing }),
+  z.strictObject({ action: z.literal("read"), ...session, message_id: text }),
+  z.strictObject({ action: z.literal("run"), ...session, run_id: text, input: z.string(),
+    allow_communication: z.boolean().optional(), stream: z.boolean().optional(),
+    preview_interval_ms: z.number().int().min(0).max(1000).optional() }),
+]);
+
+function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks["onEvent"]) {
+  if (op.action === "list") return app.list();
+  if (op.action === "gateway") return app.gateway();
+  const id = op.session_id;
+  switch (op.action) {
+    case "open": return app.open(id, op.instance_id, op.cwd);
+    case "configure": return app.configure(id, op.settings);
+    case "status": return app.status(id);
+    case "start": return app.start(id);
+    case "stop": return app.stop(id);
+    case "cancel": return app.cancel(id, op.run_id);
+    case "inspect": return app.inspect(id, op.run_id);
+    case "discover": return app.discover(id, op.offset);
+    case "send": return app.send(id, op.message);
+    case "read": return app.read(id, op.message_id);
+    case "run": return app.run(id, op.run_id, op.input, {
+      onEvent,
+      approve: async ({ tool, input }) => {
+        const call = input as { server?: string; tool?: string };
+        return op.allow_communication === true && call?.server === "agora" && tool === "agora: " + call.tool &&
+          (call.tool === "list_sessions" || call.tool === "send_message");
+      },
+    });
+  }
+}
+
+// The socket belongs to the local application owner. It is never an agent tool.
+function socketPath(directory: string) {
+  const path = join(directory, "app.sock");
+  if (Buffer.byteLength(path) > 103) throw new Error("socket_path_too_long");
+  return path;
+}
+
+function endStream(res: ServerResponse, result: unknown) {
+  if (res.destroyed) return;
+  // Only time out an idle final write. Node can renew the interval on write progress.
+  res.setTimeout(30_000, () => res.destroy());
+  res.end(JSON.stringify(result) + "\n");
+}
+
+export async function serve(options: Parameters<typeof startApplication>[0]) {
+  const path = socketPath(options.directory);
+  const app = await startApplication(options);
+  const watchers = new Set<ServerResponse>();
+  let stopping = false;
+  const server = createServer(async (req, res) => {
+    if (stopping) return res.writeHead(503).end();
+    if (req.method === "GET" && req.url === "/events") {
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.write(JSON.stringify({ type: "snapshot", sessions: app.list() }) + "\n");
+      const off = app.watch(event => {
+        if (!stopping && !res.write(JSON.stringify(event) + "\n")) res.destroy();
+      });
+      watchers.add(res);
+      res.once("close", () => { off(); watchers.delete(res); });
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    try {
+      if (req.method !== "POST" || req.url !== "/") throw new Error("invalid_request");
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of req) {
+        if ((bytes += chunk.length) > 1024 * 1024) throw new Error("frame_too_large");
+        chunks.push(chunk);
+      }
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString()); }
+      catch { throw new Error("invalid_request"); }
+      const parsed = command.safeParse(body);
+      if (!parsed.success) throw new Error("invalid_request");
+      const op = parsed.data;
+      if (op.action === "run" && op.stream) {
+        // Only the requester sees the text. A slow/disconnected observer cannot cancel the run.
+        res.setHeader("content-type", "application/x-ndjson");
+        let muted = false;
+        const preview = previews(event => {
+          if (res.destroyed || muted) return;
+          const line = JSON.stringify(event) + "\n";
+          // After a missed delta the preview can no longer be reconstructed. Keep the full result.
+          if (res.writableLength + Buffer.byteLength(line) > 1024 * 1024) {
+            muted = true;
+            return;
+          }
+          res.write(line);
+        }, op.preview_interval_ms);
+        const result = await Promise.resolve(dispatch(app, op, preview.push)).finally(preview.flush);
+        endStream(res, result);
+      } else {
+        const result = await dispatch(app, op);
+        res.end(JSON.stringify(result));
+      }
+    } catch (error) {
+      if (res.destroyed) return;
+      if (res.headersSent) return endStream(res, { type: "error", error: reason(error) });
+      res.setHeader("content-type", "application/json");
+      res.writeHead(400).end(JSON.stringify({ error: reason(error),
+        request_id: error instanceof SendError ? error.requestId : undefined }));
+    }
+  });
+  try {
+    // Only the exclusive application DB owner may unlink a stale socket.
+    if (existsSync(path) && lstatSync(path).isSocket()) unlinkSync(path);
+    server.listen(path);
+    await once(server, "listening");
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
+  return async () => {
+    stopping = true;
+    const stopped = once(server, "close");
+    server.close();
+    for (const client of watchers) client.end();
+    await stopped;
+    await app.close();
+  };
+}
+
+async function client(directory: string, body?: object) {
+  const req = request({ socketPath: socketPath(directory), agent: false,
+    path: body ? "/" : "/events", method: body ? "POST" : "GET" });
+  const response = once(req, "response");
+  req.end(body && JSON.stringify(body));
+  const [res] = await response;
+  if (res.statusCode !== 200) process.exitCode = 1;
+  if (body && res.headers["content-type"] === "application/x-ndjson") {
+    // Forward immediately. Only LF separates frames. U+2028 and U+2029 are valid JSON text.
+    let partial = "", last = "";
+    for await (const chunk of res.setEncoding("utf8")) {
+      if (!process.stdout.write(chunk)) await once(process.stdout, "drain");
+      const lines: string[] = chunk.split("\n");
+      lines[0] = partial + lines[0];
+      partial = lines.pop()!;
+      if (lines.length) last = lines.at(-1)!;
+    }
+    if (partial || !last || !["finished", "duplicate"].includes(JSON.parse(last).type)) process.exitCode = 1;
+    return;
+  }
+  for await (const chunk of res) process.stdout.write(chunk);
+  if (body) process.stdout.write("\n");
+}
+
+if (import.meta.main) {
+  const directory = resolve(process.env.AGORA_HOME ?? ".agora");
+  const [action = "serve", raw, ...extra] = process.argv.slice(2);
+  try {
+    if (extra.length || (raw && ["serve", "watch"].includes(action))) throw new Error("invalid_request");
+    if (action === "serve") {
+      const instances = JSON.parse(process.env.AGORA_INSTANCES ?? "{}");
+      const communication = JSON.parse(process.env.AGORA_COMMUNICATION ?? "{}");
+      const ready = serve({ directory, instances, communication, logDirectory: process.env.AGORA_LOG_DIR });
+      let stopping = false;
+      async function stop() {
+        if (stopping) return;
+        stopping = true;
+        try { await (await ready)(); }
+        catch { console.error('{"error":"cleanup_unconfirmed"}'); process.exitCode = 1; }
+      }
+      process.once("SIGTERM", stop);
+      process.once("SIGINT", stop);
+      await ready;
+      if (!stopping) console.log('{"status":"ready"}');
+    } else if (action === "watch") await client(directory);
+    else await client(directory, { ...JSON.parse(raw ?? "{}"), action });
+  } catch (error) {
+    console.error(JSON.stringify({ error: error instanceof SyntaxError ? "invalid_json" : reason(error) }));
+    process.exitCode = 1;
+  }
+}

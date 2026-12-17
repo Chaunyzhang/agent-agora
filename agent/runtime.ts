@@ -1,0 +1,325 @@
+import { realpathSync } from "node:fs";
+import type { Adapter, AgentObservation, Connection, Context, Control, Finished, Hooks, Outcome, Run, RunEvent, Session } from "./contract.ts";
+import { SessionStore } from "./session-store.ts";
+
+function valid(value: string) {
+  return typeof value === "string" && value.length > 0 && value.isWellFormed() && !value.includes("\0");
+}
+
+type Options = {
+  timeoutMs?: number;
+  stopMs?: number;
+  observe?: (event: AgentObservation) => void | Promise<void>;
+  allowControl?: (session: Session, request: Control) => boolean;
+};
+
+export class AgentRuntime {
+  readonly #store: SessionStore;
+  readonly #instances: ReadonlyMap<string, Adapter>;
+  readonly #active = new Map<string, () => boolean>();
+  readonly #connections = new Map<string, Connection>();
+  readonly #changing = new Set<string>();
+  readonly #timeout: number;
+  readonly #grace: number;
+  readonly #observe: Options["observe"];
+  readonly #allow: Options["allowControl"];
+  #closing?: Promise<void>;
+
+  constructor(path: string, instances: ReadonlyMap<string, Adapter>, { timeoutMs = 120_000, stopMs = 5000, allowControl, observe }: Options = {}) {
+    if (![timeoutMs, stopMs].every(ms => Number.isInteger(ms) && ms > 0 && ms <= 2 ** 31 - 1)) {
+      throw new Error("invalid_timeout");
+    }
+    this.#store = new SessionStore(path);
+    this.#instances = new Map(instances);
+    this.#timeout = timeoutMs;
+    this.#grace = stopMs;
+    this.#allow = allowControl;
+    this.#observe = observe;
+  }
+
+  #report(operation: AgentObservation["operation"], id: string, runId?: string, result?: Outcome) {
+    const observe = this.#observe;
+    if (!observe) return;
+    const event: AgentObservation = {
+      at: new Date().toISOString(), operation, sessionId: id.length <= 128 ? id : undefined,
+      runId: runId && runId.length <= 128 ? runId : undefined,
+      status: result?.status ?? (runId ? "running" : undefined),
+      error: result && "code" in result ? result.code : undefined,
+    };
+    void Promise.resolve().then(() => observe(event)).catch(() => {});
+  }
+
+  describe(instance_id: string) {
+    const instance = this.#instances.get(instance_id);
+    if (!instance) throw new Error("instance_missing");
+    const { agent, adapter, capabilities } = instance;
+    return { agent, adapter, capabilities: { ...capabilities, resident: !!instance.connect } };
+  }
+
+  open(session_id: string, instance_id: string, cwd: string) {
+    if (this.#closing) throw new Error("runtime_closed");
+    const { agent, adapter } = this.describe(instance_id);
+    if (![session_id, instance_id, agent, adapter].every(valid)) throw new Error("invalid_binding");
+    return this.#store.open({ session_id, instance_id, agent, adapter, cwd: realpathSync(cwd) });
+  }
+
+  listSessions() {
+    if (this.#closing) throw new Error("runtime_closed");
+    return this.#store.listSessions();
+  }
+
+  listStatuses() {
+    const rows = this.listSessions();
+    const occupied = this.#store.occupied();
+    return rows.map(row => ({ ...row, ...this.#availability(row.session_id, occupied.get(row.session_id)) }));
+  }
+
+  session(id: string) {
+    if (this.#closing) throw new Error("runtime_closed");
+    return this.#store.session(id);
+  }
+  inspect(id: string) { return this.#store.inspect(id); }
+  cancel(id: string) { return this.#active.get(id)?.() ?? false; }
+
+  #availability(id: string, blocking: ReturnType<SessionStore["blocking"]>) {
+    const current = this.#connections.get(id);
+    const connected = !!current && !current.ended.aborted;
+    return { connected, state: blocking ?? (this.#changing.has(id) ? "busy" : connected ? "idle" : "offline") };
+  }
+
+  status(id: string) {
+    this.session(id);
+    const live = this.#availability(id, this.#store.blocking(id));
+    const current = live.connected ? this.#connections.get(id) : undefined;
+    return {
+      ...live, resume: current?.resume,
+      actions: current ? structuredClone(current.actions) : [],
+    };
+  }
+
+  #driver(session: Session) {
+    if (this.#changing.has(session.session_id)) throw new Error("session_busy");
+    const driver = this.#instances.get(session.instance_id);
+    if (!driver || driver.agent !== session.agent || driver.adapter !== session.adapter) {
+      throw new Error("instance_mismatch");
+    }
+    return driver;
+  }
+
+  async #connect(session: Session, driver: Adapter, signal: AbortSignal) {
+    const id = session.session_id;
+    const old = this.#connections.get(id);
+    if (old && !old.ended.aborted) return old;
+    if (!driver.connect) throw new Error("unsupported");
+    if (old) await this.#release(id);
+    if (signal.aborted) throw new Error("cancelled");
+    const link = driver.connect(session);
+    const cancelled = Promise.withResolvers<never>();
+    const abort = () => cancelled.reject(new Error("cancelled"));
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const ref = await Promise.race([link.start(), cancelled.promise]);
+      if (signal.aborted || link.ended.aborted) throw new Error("unavailable");
+      if (ref !== null) this.#store.bind(id, ref);
+      this.#connections.set(id, link);
+      this.#report("agent.connected", id);
+      link.ended.addEventListener("abort", () => this.#report("agent.disconnected", id), { once: true });
+      return link;
+    } catch (error) {
+      await link.close();
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  async #release(id: string) {
+    const link = this.#connections.get(id);
+    const receipt = await link?.close();
+    this.#connections.delete(id);
+    return receipt === "stopped";
+  }
+
+  // Explicit warmup, without sending a prompt. Reading status never starts a process.
+  async start(id: string) {
+    const session = this.session(id);
+    const driver = this.#driver(session);
+    this.#store.assertIdle(id);
+    this.#changing.add(id);
+    // 收尾兜底：预热握手超时只释放未就绪的连接。
+    const timeout = AbortSignal.timeout(this.#timeout);
+    try { await this.#connect(session, driver, timeout); }
+    catch (error) { throw new Error(timeout.aborted ? "timeout" : connectionError(error)); }
+    finally { this.#changing.delete(id); }
+    return this.status(id);
+  }
+
+  async release(id: string) {
+    this.#driver(this.session(id));
+    if (this.#store.blocking(id) === "running") throw new Error("session_busy");
+    this.#changing.add(id);
+    try { await this.#release(id); }
+    finally { this.#changing.delete(id); }
+  }
+
+  async run(request: Run, hooks: Hooks = {}) {
+    const run = structuredClone(request);
+    if ("action" in run || typeof run.input !== "string" || !run.input.isWellFormed() ||
+        (run.source_id !== undefined && !valid(run.source_id)) ||
+        run.attachments?.some(ref => !valid(ref.name) || !valid(ref.uri))) throw new Error("invalid_run");
+    return this.#perform(run, hooks);
+  }
+
+  async control(request: Control) {
+    const op = Object.freeze(structuredClone(request));
+    if (!valid(op.action) || (op.value !== undefined && !valid(op.value)) ||
+        Object.keys(op).some(k => !["run_id", "session_id", "action", "value"].includes(k))) {
+      throw new Error("invalid_control");
+    }
+    return this.#perform(op, {});
+  }
+
+  async #perform(run: Run | Control, hooks: Hooks) {
+    const { run_id, session_id } = run;
+    if (!valid(run_id) || !valid(session_id)) throw new Error("invalid_run");
+    const session = this.session(session_id);
+    const driver = this.#driver(session);
+    if ("action" in run) {
+      let allowed = false;
+      try { allowed = this.#allow?.(Object.freeze(session), run) === true; }
+      catch { /* An unavailable policy cannot authorize a change. */ }
+      if (!allowed) throw new Error("forbidden");
+    } else if (run.attachments?.length && !driver.capabilities.attachments) throw new Error("unsupported_attachments");
+    const prior = this.#store.start(run);
+    if (prior) return { type: "duplicate" as const, ...prior };
+
+    const operation = "action" in run ? "agent.control" : "agent.run";
+    this.#report(operation, session_id, run_id);
+    const cancel = new AbortController();
+    const dispose = new AbortController();
+    const ids = { run_id, session_id };
+    const signal = AbortSignal.any([cancel.signal, dispose.signal]);
+    let text = "";
+    const notify = (event: RunEvent) => {
+      try { Promise.resolve(hooks.onEvent?.(event)).catch(() => {}); }
+      catch { /* Observers cannot change execution results. */ }
+    };
+    let connecting: Promise<Connection> | undefined;
+    const execute = async (): Promise<Outcome> => {
+      if ("action" in run) {
+        const link = this.#connections.get(session_id);
+        if (!link || link.ended.aborted) return { status: "failed", code: "unavailable" };
+        const action = link.actions.find(item => item.name === run.action);
+        if (!link.control || !action || (action.values ? !action.values.includes(run.value!) : run.value !== undefined)) {
+          return { status: "failed", code: "unsupported" };
+        }
+        return link.control(run);
+      }
+      let target: Pick<Connection, "execute">;
+      if (driver.connect) {
+        connecting = this.#connect(session, driver, signal);
+        try { target = await connecting; }
+        catch (error) {
+          const code = connectionError(error);
+          if (code === "cleanup_unconfirmed") return { status: "unknown", code };
+          if (cancel.signal.aborted) return { status: "cancelled" };
+          return { status: "failed", code };
+        }
+      } else target = driver;
+      if (signal.aborted) return { status: "cancelled" };
+      const context: Context = {
+        run, session, cancel: cancel.signal, dispose: dispose.signal,
+        bind: ref => {
+          if (signal.aborted) throw new Error("run_closed");
+          this.#store.bind(session_id, ref);
+        },
+        emit: update => {
+          if (signal.aborted) return;
+          if (update.type === "output") text = update.mode === "append" ? text + update.text : update.text;
+          notify({ ...update, ...ids });
+        },
+        approve: async request => {
+          if (signal.aborted || !driver.capabilities.permission) return false;
+          context.emit({ type: "activity", activity: "permission" });
+          try {
+            const answer = !signal.aborted && await hooks.approve?.({ ...request, ...ids }, signal);
+            return !signal.aborted && answer === true;
+          } catch { return false; }
+        },
+      };
+      return target.execute(context);
+    };
+
+    const expired = Promise.withResolvers<Outcome>();
+    let timedOut = false, stopped = false;
+    let stop: NodeJS.Timeout | undefined;
+    const requestStop = () => {
+      if (signal.aborted || !driver.capabilities.cancel || "action" in run) return false;
+      clearTimeout(deadline);
+      // 收尾兜底：超时与主动取消都只请求一次停止，限时等原任务回执。
+      stop = setTimeout(() => expired.resolve({ status: "unknown", code: "cancel_unconfirmed" }), this.#grace);
+      cancel.abort();
+      return true;
+    };
+    // 收尾兜底：超过时限仍保留超时结果，停止回执只解除本轮占用。
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      if (!requestStop()) expired.resolve({ status: "unknown", code: "timeout" });
+    }, this.#timeout);
+    this.#active.set(run_id, requestStop);
+
+    let result: Outcome;
+    try {
+      result = await Promise.race([execute(), expired.promise]);
+      stopped = result.status !== "unknown";
+      if (cancel.signal.aborted && result.status === "completed") {
+        result = { status: "unknown", code: "cancel_unconfirmed" };
+      }
+    } catch {
+      result = { status: "unknown", code: cancel.signal.aborted ? "cancel_unconfirmed" : "disconnected" };
+    } finally {
+      clearTimeout(deadline);
+      clearTimeout(stop);
+      dispose.abort();
+    }
+    if (timedOut && !("code" in result && result.code === "cleanup_unconfirmed")) {
+      result = { status: "unknown", code: "timeout" };
+    }
+    if (!stopped) {
+      // A handshake can still own an unpublished connection. Never infer a stop from losing it.
+      await connecting?.catch(() => {});
+      try { stopped = await this.#release(session_id); }
+      catch { result = { status: "unknown", code: "cleanup_unconfirmed" }; }
+    }
+    this.#active.delete(run_id);
+    this.#store.finish(run_id, result, stopped);
+    this.#report(operation, session_id, run_id, result);
+    const event: Finished = { type: "finished", ...ids, ...result, text };
+    notify({ ...event });
+    return event;
+  }
+
+  close(): Promise<void> {
+    if (this.#closing) return this.#closing;
+    if (this.#active.size || this.#changing.size) throw new Error("runtime_busy");
+    const pending = Array.from(this.#connections.keys(), id => this.#release(id));
+    if (!pending.length) {
+      this.#store.close();
+      return this.#closing = Promise.resolve();
+    }
+    return this.#closing = Promise.allSettled(pending).then(results => {
+      this.#store.close();
+      if (results.some(r => r.status === "rejected")) throw new Error("cleanup_unconfirmed");
+    });
+  }
+}
+
+function connectionError(error: unknown) {
+  switch (error instanceof Error && error.message) {
+    case "authentication_required": return "authentication_required";
+    case "resume_unavailable": return "resume_unavailable";
+    case "cleanup_unconfirmed": return "cleanup_unconfirmed";
+    case "unsupported": return "unsupported";
+    default: return "unavailable";
+  }
+}
