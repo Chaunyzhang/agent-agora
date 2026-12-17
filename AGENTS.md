@@ -33,8 +33,9 @@
 
 ## 底层实现已锁止
 
-以下 32 个文件的统一验收基线为 Git 注释标签 `core/foundation-boundaries-locked-20261217`。修改其中任一文件前，需由用户明确解锁。消息内核的独立源码摘要校验继续生效。
+以下 33 个文件的统一验收基线为 Git 注释标签 `core/foundation-hubdek-locked-20261217`。修改其中任一文件前，需由用户明确解锁。消息内核的独立源码摘要校验继续生效。
 
+- `naming.ts` 集中管理品牌、数据目录、环境变量和 MCP 名称的兼容规则。
 - 消息、网关和运行日志包括 `message-log.ts`、`gateway.ts`、`gateway-server.ts`、`gateway-router.ts`、`allow-list.ts`、`observation.ts`、`runtime-log.ts`。
 - Agent 运行管理和适配器包括 `agent/contract.ts`、`agent/runtime.ts`、`agent/session-store.ts`、`agent/adapters/acp.ts`、`agent/adapters/claude-sdk.ts`、`agent/adapters/child.ts`、`agent/adapters/environment.ts`。
 - 通信接入包括 `agent/gateway-client.ts`、`agent/inbox.ts`、`agent/communication.ts`、`agent/contact.ts`、`agent/mcp.ts`、`agent/packet.ts`。

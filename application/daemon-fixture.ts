@@ -10,8 +10,8 @@ import type { Communication } from "./access.ts";
 
 export async function launchHost(directory: string, instances: object, communication?: Communication) {
   const child = spawn(process.execPath, [join(import.meta.dirname, "api.ts")], {
-    cwd: directory, env: childEnvironment({ AGORA_HOME: directory, AGORA_INSTANCES: JSON.stringify(instances),
-      ...(communication ? { AGORA_COMMUNICATION: JSON.stringify(communication) } : {}) }),
+    cwd: directory, env: childEnvironment({ HUBDEK_HOME: directory, HUBDEK_INSTANCES: JSON.stringify(instances),
+      ...(communication ? { HUBDEK_COMMUNICATION: JSON.stringify(communication) } : {}) }),
     stdio: ["ignore", "pipe", "pipe"],
   });
   let error = "";

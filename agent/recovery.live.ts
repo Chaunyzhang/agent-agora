@@ -10,8 +10,9 @@ import { test } from "node:test";
 import { acp } from "./adapters/acp.ts";
 import { claudeSdk } from "./adapters/claude-sdk.ts";
 import { AgentRuntime } from "./runtime.ts";
+import { setting } from "../naming.ts";
 
-const agent = process.env.AGORA_RECOVERY_AGENT;
+const agent = setting("RECOVERY_AGENT");
 test("real " + agent + " timeout, cancel, crash, durable deduplication and native resume", {
   timeout: 420_000, skip: agent !== "codex" && agent !== "claude",
 }, async t => {

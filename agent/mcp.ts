@@ -5,6 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@model
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { directActions, type createInteraction } from "../interaction/invoke.ts";
+import { slug, type McpName } from "../naming.ts";
 import type { Definition } from "../interaction/catalog.ts";
 import { listing, outgoing, receipt, SendError, text, type Messages } from "./packet.ts";
 
@@ -107,8 +108,8 @@ async function dispatch(peer: Peer, name: string, args: Record<string, unknown>)
   return bound.invoke(name, args);
 }
 
-function serverFor(peer: Peer) {
-  const server = new Server({ name: "agora", version: "1.0.0" }, { capabilities: { tools: {} } });
+function serverFor(peer: Peer, name: McpName) {
+  const server = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: menu(peer) }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     try {
@@ -123,7 +124,7 @@ function serverFor(peer: Peer) {
 }
 
 // Each POST has its own protocol state. The bearer grants access to one session's tools only.
-export async function startTools(resolve: (token: string) => Peer | undefined) {
+export async function startTools(resolve: (token: string) => Peer | undefined, name: McpName = slug) {
   const http = createServer(async (req, res) => {
     if (req.headers.origin || req.headers.host !== host) return res.writeHead(403).end();
     if (req.url !== "/mcp") return res.writeHead(404).end();
@@ -131,7 +132,7 @@ export async function startTools(resolve: (token: string) => Peer | undefined) {
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     const peer = token && resolve(token);
     if (!peer) return res.writeHead(401).end();
-    const server = serverFor(peer);
+    const server = serverFor(peer, name);
     res.once("close", () => { void server.close(); });
     try {
       const transport = new StreamableHTTPServerTransport({

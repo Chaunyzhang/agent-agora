@@ -20,7 +20,7 @@ function temp(t: TestContext) {
 
 async function cli(directory: string, action: string, params: object) {
   const { code, stdout } = await promisify(execFile)(process.execPath,
-    [join(import.meta.dirname, "api.ts"), action, JSON.stringify(params)], { env: { AGORA_HOME: directory } })
+    [join(import.meta.dirname, "api.ts"), action, JSON.stringify(params)], { env: { HUBDEK_HOME: directory } })
     .then(r => ({ code: 0, stdout: r.stdout }), (e: { code: number; stdout: string }) => e);
   return { code, result: JSON.parse(stdout.trim().split("\n").at(-1)!) };
 }

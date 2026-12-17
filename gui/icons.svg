@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="bubble" viewBox="0 0 24 24">
+    <path d="M12 3c5.6 0 10 3.75 10 8.6s-4.4 8.6-10 8.6a12 12 0 0 1-4.2-.74L3 21l1.16-4.1A7.85 7.85 0 0 1 2 11.6C2 6.75 6.4 3 12 3Z"/>
+    <path d="M8 10h8m-8 3.6h5"/>
+  </symbol>
+  <symbol id="book" viewBox="0 0 24 24">
+    <rect x="4.5" y="2.8" width="16.3" height="18.4" rx="3"/>
+    <path d="M2.5 8h3.8m-3.8 8h3.8m3.2.4c.6-3.6 6.1-3.6 6.8 0"/>
+    <circle cx="12.9" cy="9.3" r="2.3"/>
+  </symbol>
+  <symbol id="gear" viewBox="0 0 24 24">
+    <path d="m9.4 4.4.7-2.1h3.8l.7 2.1 2.3 1.3 2.3-.4 1.9 3.3-1.6 1.8v3.2l1.6 1.8-1.9 3.3-2.3-.4-2.3 1.3-.7 2.1h-3.8l-.7-2.1-2.3-1.3-2.3.4-1.9-3.3 1.6-1.8v-3.2L2.9 8.6l1.9-3.3 2.3.4Z"/>
+    <circle cx="12" cy="12" r="3.4"/>
+  </symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+  <symbol id="filter" viewBox="0 0 24 24"><path d="M3 5h18m-15 7h12m-9 7h6"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="m12 2 3.1 6.4 7 1-5 5 .95 7L12 18l-6.05 3.4.95-7-5-5 7-1Z"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="m21.5 2.5-7 19-3.7-8.3-8.3-3.7Z M10.8 13.2 21 3"/></symbol>
+  <symbol id="welcome" viewBox="0 0 220 146">
+    <g stroke="none" fill="currentColor">
+      <ellipse cx="110" cy="128" rx="77" ry="6" opacity=".06"/>
+      <path d="M40 111C23 79 64 16 119 20c49 3 81 45 61 85-17 33-126 39-140 6Z" opacity=".045"/>
+      <path d="M24 104q-12-33 30-56m106 55q47-14 28-50" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 5" fill="none" opacity=".4"/>
+      <path d="M39 23q0 7 7 7-7 0-7 7 0-7-7-7 7 0 7-7m135 82q0 8 8 8-8 0-8 8 0-8-8-8 8 0 8-8" opacity=".55"/>
+      <circle cx="194" cy="39" r="3" opacity=".35"/><circle cx="30" cy="115" r="3.5" opacity=".3"/>
+      <g transform="rotate(7 133 60)">
+        <path d="M108 26h50q15 0 15 15v26q0 13-14 13l1 13-19-13h-33q-15 0-15-15V41q0-15 15-15Z" opacity=".18"/>
+        <path d="M114 46h39m-39 13h26" fill="none" stroke="currentColor" opacity=".4" stroke-width="5"/>
+      </g>
+      <g transform="rotate(-7 91 82)">
+        <path d="M64 51h55q17 0 17 17v25q0 17-17 17H86l-23 13 2-13q-18 0-18-17V68q0-17 17-17Z" opacity=".86"/>
+        <g fill="white"><circle cx="73" cy="81" r="4"/><circle cx="91" cy="81" r="4"/><circle cx="109" cy="81" r="4"/></g>
+      </g>
+    </g>
+  </symbol>
+</svg>

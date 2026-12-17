@@ -16,7 +16,7 @@ function peer(mode = "normal") {
 }
 
 function setup(t: TestContext, adapter: Adapter = peer(), controls = false) {
-  const dir = mkdtempSync(join(tmpdir(), "agora-acp-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-acp-"));
   const rt = new AgentRuntime(join(dir, "runtime.sqlite3"), new Map([["instance", adapter]]), {
     timeoutMs: 4000, allowControl: controls ? () => true : undefined,
   });
@@ -78,13 +78,13 @@ test("ACP 区分缺授权、中途失联与程序缺失，不回显提供方错�
   assert.doesNotMatch(JSON.stringify(result), /sensitive/);
   assert.equal((await rt.run({ ...run, run_id: "other", input: "disconnect" })).status, "unknown");
   assert.equal(rt.inspect("other")?.error_code, "disconnected");
-  const missing = setup(t, acp({ agent: "example", command: join(tmpdir(), "no-agora-executable"), args: [] }));
+  const missing = setup(t, acp({ agent: "example", command: join(tmpdir(), "no-hubdek-executable"), args: [] }));
   assert.equal((await missing.run(run)).status, "failed");
   assert.equal(missing.inspect("first")?.error_code, "command_not_found");
 });
 
 test("SDK 找不到指定的外部程序时明确失败", async t => {
-  const rt = setup(t, claudeSdk({ executable: join(tmpdir(), "no-agora-executable") }));
+  const rt = setup(t, claudeSdk({ executable: join(tmpdir(), "no-hubdek-executable") }));
   const result = await rt.run(run);
   assert.equal(result.status, "failed");
   assert.equal(rt.inspect("first")?.error_code, "command_not_found");
@@ -200,7 +200,7 @@ test("ACP 关闭后回收整个自有进程组，包括孙进程", async t => {
 });
 
 test("ACP 预热超时与握手中取消都要回收未就绪的进程，拒绝重复启动", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-timeout-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-timeout-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const rt = new AgentRuntime(join(dir, "runtime.sqlite3"), new Map([["local", peer("hang")]]), { timeoutMs: 500 });
   const children: ChildProcess[] = [];
@@ -228,7 +228,7 @@ test("ACP 预热超时与握手中取消都要回收未就绪的进程，拒绝�
 });
 
 test("可选日志仅接收运行事实，策略回调故障时拒绝控制，不泄露原始异常", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-observe-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-observe-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const logger = runtimeLog(join(dir, "logs"));
   const rt = new AgentRuntime(join(dir, "runtime.sqlite3"), new Map([["local", peer()]]), {
@@ -335,7 +335,7 @@ test("共享 ACP 原生 ID 冲突拒绝新连接，不关闭已有会话", async
 });
 
 test("共享 ACP 释放失败上报并停止接纳新会话，已有连接继续运行", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-uncertain-close-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-uncertain-close-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const rt = new AgentRuntime(join(dir, "runtime.sqlite3"), new Map([["local", multiPeer("reject-close")]]));
   try {
@@ -354,7 +354,7 @@ test("共享 ACP 释放失败上报并停止接纳新会话，已有连接继续
 });
 
 test("不同实例即使共用适配器对象也要分进程，超时只释放对应会话", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-shared-timeout-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-shared-timeout-"));
   const driver = multiPeer();
   const rt = new AgentRuntime(join(dir, "runtime.sqlite3"), new Map([["one", driver], ["two", driver]]), { timeoutMs: 1200 });
   t.after(async () => { await rt.close(); rmSync(dir, { recursive: true }); });
@@ -406,7 +406,7 @@ test("Codex 1001 只有进程退出证据才能释放，单纯失联不放行", 
 
 test("取消通知无回音，只有单会话关闭获确认才放行，其他共享会话照常执行", async t => {
   for (const mode of ["silent-cancel", "reject-close"]) {
-    const dir = mkdtempSync(join(tmpdir(), "agora-no-receipt-"));
+    const dir = mkdtempSync(join(tmpdir(), "hubdek-no-receipt-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const rt = new AgentRuntime(join(dir, "runtime.sqlite3"), new Map([["one", multiPeer(mode)]]), { stopMs: 40 });
     try {

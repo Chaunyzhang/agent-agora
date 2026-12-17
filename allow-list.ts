@@ -1,4 +1,5 @@
 import type { Authenticate } from "./gateway-server.ts";
+import { prefix } from "./naming.ts";
 
 type Entry = { from: string; read: string[]; write: string[]; readSent?: string[] };
 
@@ -29,5 +30,5 @@ export function parseAllowList(raw: string | undefined): Authenticate {
       return allowList(entries);
     }
   } catch { /* Never include credentials in configuration errors. */ }
-  throw new Error("AGORA_ACCESS requires a JSON map of bearer tokens to { from, read, write }");
+  throw new Error(prefix + "ACCESS requires a JSON map of bearer tokens to { from, read, write }");
 }

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { WebSocket } from "ws";
 import { allowList } from "../allow-list.ts";
+import { setting } from "../naming.ts";
 import { startGateway } from "../gateway-server.ts";
 import { acp } from "./adapters/acp.ts";
 import { claudeSdk } from "./adapters/claude-sdk.ts";
@@ -17,10 +18,10 @@ import { connectGateway, replyOnce, storeReply } from "./gateway-client.ts";
 import { AgentRuntime } from "./runtime.ts";
 
 const local = { timeout: 30_000 };
-const viaACP = process.env.AGORA_TEST_AGENT === "opencode";
+const viaACP = setting("TEST_AGENT") === "opencode";
 
 async function setup(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "agora-bridge-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-bridge-"));
   const cwd = join(dir, "empty");
   mkdirSync(cwd);
   const entries = new Map([

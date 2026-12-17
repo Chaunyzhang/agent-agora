@@ -30,7 +30,7 @@ await b.invoke("reply", { reply_to: first.id, content: "收到" });
 
 ## 把动作提供给 Agent
 
-`startApplication({ directory, instances, tools: { actions, grants, authorize, observe } })` 负责装配。命令行启动后台时可用 `AGORA_ACTIONS` 传入与上面 `configure` 相同结构的 JSON。未提供授权配置时，已加入通信的会话默认延续发现、发送和回复的能力。传入配置后，未列出的会话和动作均关闭。可用 `app.configureActions(grants)` 整体替换，旧凭证发起的新请求也会重新检查。工具清单是否在原连接里刷新由外部 Agent 决定。
+`startApplication({ directory, instances, tools: { actions, grants, authorize, observe } })` 负责装配。命令行启动后台时可用 `HUBDEK_ACTIONS` 传入与上面 `configure` 相同结构的 JSON。未提供授权配置时，已加入通信的会话默认延续发现、发送和回复的能力。传入配置后，未列出的会话和动作均关闭。可用 `app.configureActions(grants)` 整体替换，旧凭证发起的新请求也会重新检查。工具清单是否在原连接里刷新由外部 Agent 决定。
 
 - 直接提供 `discover`、`send`、`reply` 中该会话获准使用的项。加入至少一个扩展动作后，额外提供 `search_tools` 和 `call_tool` 两个固定入口。没有启用的扩展不会出现在搜索结果里。
 - 常驻应用提供可选扩展 `presence`，显式授权后通过 `call_tool` 调用。分页与可见范围沿用发现接口，额外报告连接、执行和收件状态，隐藏执行详情及模型清单。默认不开启。只授予 `discover` 时，兼容的 `list_sessions` 也不提供这些状态。
@@ -41,7 +41,7 @@ await b.invoke("reply", { reply_to: first.id, content: "收到" });
 
 ## 会话 CLI
 
-受信宿主从 `app.contact(session_id)` 或 `member.mcp` 取得临时凭证，以单个子进程的环境变量 `AGORA_MCP_URL` 和 `AGORA_MCP_TOKEN` 传入。执行 `node agent/contact.ts help` 获取结构版本和当前工具清单。参数可以直接传 JSON，或传 `-` 从标准输入读取，标准输入上限 16 MiB。以下示例中的地址和编号应替换为实际值。
+受信宿主从 `app.contact(session_id)` 或 `member.mcp` 取得临时凭证，以单个子进程的环境变量 `HUBDEK_MCP_URL` 和 `HUBDEK_MCP_TOKEN` 传入。执行 `node agent/contact.ts help` 获取结构版本和当前工具清单。参数可以直接传 JSON，或传 `-` 从标准输入读取，标准输入上限 16 MiB。以下示例中的地址和编号应替换为实际值。
 
 ```sh
 node agent/contact.ts discover

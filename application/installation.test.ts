@@ -72,7 +72,7 @@ test("CLI 离线帮助与私有短套接字，长中文数据目录、占用冲�
 
 test("自定义管理套接字在后台强杀后可恢复，拒绝接管活跃服务和符号链接", { timeout: 15_000 }, async t => {
   const root = temp(t), directory = join(root, "长数据路径".repeat(10)), socketPath = join(root, "s");
-  const env = { AGORA_HOME: directory, AGORA_SOCKET: socketPath, AGORA_INSTANCES: JSON.stringify(instances) };
+  const env = { HUBDEK_HOME: directory, HUBDEK_SOCKET: socketPath, HUBDEK_INSTANCES: JSON.stringify(instances) };
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, [command, ...args], { env });
   const child = spawn(process.execPath, [command, "serve"], { env, stdio: ["ignore", "pipe", "inherit"] });
   const exit = once(child, "exit");

@@ -28,7 +28,7 @@ test("Codex ACP 管理 CLI 查询、活动流、原生控制与幂等回执", { 
   } }, allowControl: s => s.session_id === "A" });
   const cli = async (action: string, data: object) => {
     const { stdout } = await promisify(execFile)(process.execPath,
-      [join(import.meta.dirname, "api.ts"), action, JSON.stringify(data)], { env: { AGORA_HOME: directory } });
+      [join(import.meta.dirname, "api.ts"), action, JSON.stringify(data)], { env: { HUBDEK_HOME: directory } });
     return stdout.trim().split("\n").map(line => JSON.parse(line));
   };
   try {
@@ -41,7 +41,7 @@ test("Codex ACP 管理 CLI 查询、活动流、原生控制与幂等回执", { 
     }
     await cli("start", session);
     const req = { ...session, run_id: "query", input:
-      "Isolated test. Only use agora discover once to list other sessions. Do not use other tools. Reply with just the other address.",
+      "Isolated test. Only use hubdek discover once to list other sessions. Do not use other tools. Reply with just the other address.",
       stream: true, allow_communication: true, include_activity: true, timeout_ms: 90_000 };
     const frames = await cli("run", req);
     const result = frames.pop();

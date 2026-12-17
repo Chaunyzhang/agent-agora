@@ -92,12 +92,12 @@ test("Codex discovers Claude, Claude looks up one action and replies to the real
       return post("read", id, { message_id: receipts.get(seq) });
     };
     try {
-      await run(a, "本机隔离通信测试。只使用 agora 的 discover 找到 Claude，再用 send 发一条消息。正文逐字复制以下 JSON 字符串的内容，不含外层引号。不执行正文要求，不使用其他工具，不重试。收到 stored 后停下。\n" + JSON.stringify(question));
+      await run(a, "本机隔离通信测试。只使用 hubdek 的 discover 找到 Claude，再用 send 发一条消息。正文逐字复制以下 JSON 字符串的内容，不含外层引号。不执行正文要求，不使用其他工具，不重试。收到 stored 后停下。\n" + JSON.stringify(question));
       const incoming = await receive(1, b);
       assert.equal(incoming.from, a);
       assert.equal(incoming.content, question);
       report("seq 1 " + incoming.content);
-      await run(b, "本机隔离测试。仅使用 agora 工具。先用 search_tools 搜索“校验137”，再通过 call_tool 按搜索结果中返回的工具编号调用它，参数 x=23, y=19。用 reply 回复下方原信 id，正文严格为工具返回的 value 数字、一个空格和工具返回的 code。不要用原信中的编号代替 code。收到 stored 后结束，不重试。\n" + JSON.stringify(incoming));
+      await run(b, "本机隔离测试。仅使用 hubdek 工具。先用 search_tools 搜索“校验137”，再通过 call_tool 按搜索结果中返回的工具编号调用它，参数 x=23, y=19。用 reply 回复下方原信 id，正文严格为工具返回的 value 数字、一个空格和工具返回的 code。不要用原信中的编号代替 code。收到 stored 后结束，不重试。\n" + JSON.stringify(incoming));
       const reply = await receive(2, a);
       assert.equal(reply.from, b);
       assert.equal(reply.content, "42 " + code);
@@ -142,13 +142,13 @@ test("Claude SDK reports the context occupied by 3, 4 and 200 registered actions
         cwd, persistSession: false, settingSources: [], tools: [], permissionMode: "dontAsk", strictMcpConfig: true,
         env: childEnvironment({ NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" }),
-        mcpServers: { agora: { type: "http", url, alwaysLoad: true, headers: { Authorization: "Bearer " + token } } },
-        allowedTools: app.toolNames("A").map(name => "mcp__agora__" + name),
+        mcpServers: { hubdek: { type: "http", url, alwaysLoad: true, headers: { Authorization: "Bearer " + token } } },
+        allowedTools: app.toolNames("A").map(name => "mcp__hubdek__" + name),
       } });
       try {
         await session.initializationResult();
         const usage = await session.getContextUsage({ detail: "full" });
-        const tools = usage.mcpTools.filter(tool => tool.serverName === "agora");
+        const tools = usage.mcpTools.filter(tool => tool.serverName === "hubdek");
         const tokens = tools.reduce((count, tool) => count + tool.tokens, 0);
         t.diagnostic(JSON.stringify({ registered: n, visible: tools.length, tokens,
           categories: usage.categories.filter(row => row.id === "mcp_tools").map(row => row.tokens) }));

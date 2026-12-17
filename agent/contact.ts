@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { receipt, text } from "./packet.ts";
+import { mcpAccess, slug } from "../naming.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -8,7 +9,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 // Optional CLI. A caller supplies only its session's MCP credential, never the gateway token.
 export async function connectTools({ url, token }: { url: string; token: string }) {
   if (!/^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(url) || !token) throw new Error("invalid_access");
-  const client = new Client({ name: "agora-contact", version: "1.0.0" });
+  const client = new Client({ name: slug + "-contact", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { Authorization: "Bearer " + token }, redirect: "error" },
   });
@@ -105,7 +106,7 @@ async function main(): Promise<Response> {
   const [name, raw = "{}", ...extra] = process.argv.slice(2);
   if (!name || extra.length) return failure("invalid_request");
   const input = fields.parse(await readInput(raw));
-  const client = await connectTools({ url: process.env.AGORA_MCP_URL ?? "", token: process.env.AGORA_MCP_TOKEN ?? "" });
+  const client = await connectTools(mcpAccess());
   try {
     if (name === "batch") return await runBatch(client, input);
     if (submission.safeParse(name).success || name === "list_sessions" || name === "call_tool" || name === "search_tools") {

@@ -25,7 +25,7 @@ async function setup(t: TestContext, enabled = false) {
   t.after(close);
   async function cli(action: string, params: object, exit = 0) {
     const { stdout, code } = await promisify(execFile)(process.execPath,
-      [join(import.meta.dirname, "api.ts"), action, JSON.stringify(params)], { env: { AGORA_HOME: directory } })
+      [join(import.meta.dirname, "api.ts"), action, JSON.stringify(params)], { env: { HUBDEK_HOME: directory } })
       .then(r => ({ code: 0, stdout: r.stdout }), (e: { code: number; stdout: string }) => e);
     assert.equal(code, exit, stdout);
     return stdout.trim().split("\n").map(line => JSON.parse(line));

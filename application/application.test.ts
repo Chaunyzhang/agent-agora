@@ -102,7 +102,7 @@ test("同品牌会话独立启停，未加入可直接使用，改名实时可�
     assert.equal(await prompt(app, "b", "servers"), "[]");
     assert.equal(app.discover("a").sessions.length, 0);
     await app.configure("b", { join_communication: true, title: "Old title" });
-    assert.equal(await prompt(app, "b", "servers"), '["agora"]');
+    assert.equal(await prompt(app, "b", "servers"), '["hubdek"]');
     const pid = await prompt(app, "b", "pid");
     await app.configure("b", { title: "New title", auto_start: true });
     assert.equal(await prompt(app, "b", "pid"), pid);
@@ -194,7 +194,7 @@ test("独立后台重启，在线通知、离线补收、应用游标和执行�
     }), /id_conflict/);
     const cli = (action: string, raw?: string) => promisify(execFile)(process.execPath,
       [join(import.meta.dirname, "api.ts"), action, ...(raw ? [raw] : [])],
-      { env: childEnvironment({ AGORA_HOME: directory }) });
+      { env: childEnvironment({ HUBDEK_HOME: directory }) });
     assert.equal(JSON.parse((await cli("list")).stdout).length, 3);
     await assert.rejects(cli("configure", JSON.stringify({ session_id: "A", settings: { listen_inbox: true } })),
       { code: 1 });

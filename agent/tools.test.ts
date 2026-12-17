@@ -47,7 +47,7 @@ async function client(t: TestContext, ticket: Ticket) {
 
 async function cli(ticket: Ticket, name: string, args: object, exit = 0) {
   const child = spawn(process.execPath, [join(import.meta.dirname, "contact.ts"), name, "-"], {
-    env: { AGORA_MCP_URL: ticket.url, AGORA_MCP_TOKEN: ticket.token }, timeout: 10_000,
+    env: { HUBDEK_MCP_URL: ticket.url, HUBDEK_MCP_TOKEN: ticket.token }, timeout: 10_000,
   });
   const output: Buffer[] = [], errors: Buffer[] = [];
   child.stdout.on("data", b => output.push(b));

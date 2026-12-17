@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
+import { slug } from "./naming.ts";
 
 // Keep the writer independent of event producers. Only these operational fields go to disk.
 const fields = ["connection", "requestId", "messageId", "seq", "count", "queued", "durationMs",
@@ -11,7 +12,7 @@ const columns = ["at", "operation", ...fields, "dropped"];
 
 // One writer per plugin. Use new files even after a restart, never truncate an existing log.
 export function runtimeLog(directory: string, maxBytes = 8 * 1024 * 1024) {
-  const prefix = `agora-${Date.now()}-${randomUUID()}`;
+  const prefix = `${slug}-${Date.now()}-${randomUUID()}`;
   let part = 0;
   let file: FileHandle | undefined;
   let bytes = 0, pending = 0, dropped = 0;

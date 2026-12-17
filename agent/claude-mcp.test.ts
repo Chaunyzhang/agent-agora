@@ -32,7 +32,7 @@ function respond(res: ServerResponse, index: number, tool?: string, args?: objec
 test("Claude SDK 真实进程使用本机模型，按会话挂载 MCP，恢复后重新授权，未获准工具不能发送", {
   timeout: 30_000,
 }, async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-claude-tools-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-claude-tools-"));
   const cwd = join(dir, "empty");
   mkdirSync(cwd);
   const gateway = await startGateway({ database: join(dir, "messages"), authenticate: allowList(new Map([

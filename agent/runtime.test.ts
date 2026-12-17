@@ -10,7 +10,7 @@ import type { Adapter, Context, Execute, RunEvent } from "./contract.ts";
 import { AgentRuntime } from "./runtime.ts";
 
 function workspace(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "agora-runtime-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-runtime-"));
   t.after(() => rmSync(dir, { recursive: true }));
   return join(dir, "runtime.sqlite3");
 }

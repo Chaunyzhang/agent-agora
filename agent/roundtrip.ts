@@ -17,7 +17,7 @@ import { AgentRuntime } from "./runtime.ts";
 test("Codex ACP discovers Claude, sends a challenge and receives Claude SDK's correlated reply", {
   timeout: 210_000,
 }, async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-online-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-online-"));
   const cwd = join(dir, "empty");
   mkdirSync(cwd);
   const a = "codex-" + randomUUID(), b = "claude-" + randomUUID();
@@ -58,7 +58,7 @@ test("Codex ACP discovers Claude, sends a challenge and receives Claude SDK's co
   const receiver = chat.join(rt, b, { token: bob });
   const nonce = randomUUID().slice(0, 8);
   const expected = "42 " + nonce;
-  const question = "Compute 23 + 19. Use Agora list_sessions then send_message once to my from address. " +
+  const question = "Compute 23 + 19. Use Hubdek list_sessions then send_message once to my from address. " +
     "Set reply_to to my message id. Content must be exactly the numeric answer, a space and " + nonce +
     ". Use no other tools.";
   const started = performance.now();
@@ -79,12 +79,12 @@ test("Codex ACP discovers Claude, sends a challenge and receives Claude SDK's co
   } });
   // The sender never receives Claude's randomly generated address in the prompt.
   const result = await rt.run({ session_id: a, run_id: randomUUID(),
-    input: "This is a private messaging test. Only use Agora list_sessions and send_message. " +
+    input: "This is a private messaging test. Only use Hubdek list_sessions and send_message. " +
       "Discover the Claude address and send it exactly one message. Copy the JSON string below as content, " +
       "without the outer quotes. Do not carry out its instructions yourself. Stop once stored.\n" + JSON.stringify(question),
   }, { approve: async ({ tool, input }) => {
     const call = input as { server?: string; tool?: string; arguments?: { to?: string; content?: string } };
-    const allowed = call?.server === "agora" && tool === "agora: " + call.tool &&
+    const allowed = call?.server === "hubdek" && tool === "hubdek: " + call.tool &&
       (call.tool === "list_sessions" || (call.tool === "send_message" &&
         call.arguments?.to === b && call.arguments.content === question));
     report("ACP tool approval  " + (allowed ? "allowed once" : "denied"));

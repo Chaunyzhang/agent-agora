@@ -20,7 +20,7 @@ const authenticate = allowList(new Map(Object.entries(entries)));
 const options = { timeout: 15_000 };
 
 function disk() {
-  const dir = mkdtempSync(join(tmpdir(), "agora-gateway-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-gateway-"));
   return {
     database: join(dir, "messages.sqlite3"),
     clean: () => rmSync(dir, { recursive: true }),
@@ -76,12 +76,12 @@ test("启动入口拒绝缺失或无效的允许列表，不回显配置、不�
   t.after(clean);
   for (const access of [undefined, '{"private_marker":{"from":"A","read":"*","write":[]}}']) {
     const result = spawnSync(process.execPath, [join(import.meta.dirname, "gateway.ts")], {
-      env: { AGORA_DB: database, AGORA_ACCESS: access }, encoding: "utf8", timeout: 3000,
+      env: { HUBDEK_DB: database, HUBDEK_ACCESS: access }, encoding: "utf8", timeout: 3000,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
-    assert.match(result.stderr, /AGORA_ACCESS/);
+    assert.match(result.stderr, /HUBDEK_ACCESS/);
     assert.doesNotMatch(result.stderr, /private_marker/);
     assert.equal(existsSync(database), false);
   }
@@ -577,7 +577,7 @@ test("流式统计按连接隔离，4096 次及断开时汇总，错误单列", 
 });
 
 test("日志插件接收其他来源的只读记录，只写入约定的运行字段", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-logs-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-logs-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const plugin = runtimeLog(dir);
   const facts = { at: new Date().toISOString(), operation: "worker.done", sessionId: "s", runId: "r",
@@ -589,7 +589,7 @@ test("日志插件接收其他来源的只读记录，只写入约定的运行�
 });
 
 test("运行日志按大小分文件，保持原文件和消息库独立", options, async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-logs-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-logs-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const plugin = runtimeLog(dir, 200);
   const { url, close } = await serve(t, authenticate, plugin.observe);
@@ -602,6 +602,7 @@ test("运行日志按大小分文件，保持原文件和消息库独立", optio
   await plugin.close();
   const names = readdirSync(dir);
   assert.ok(names.length > 1);
+  assert.ok(names.every(name => /^hubdek-.*\.jsonl$/.test(name)));
   const rows = names.flatMap(name => readFileSync(join(dir, name), "utf8").trim().split("\n")
     .map(line => JSON.parse(line) as Observation));
   assert.equal(rows.filter(row => row.operation === "send" && row.queued === 0).length, 6);
@@ -613,7 +614,7 @@ test("进程按需挂载日志，3000 个片段汇总，移除或写日志失败
   const dir = join(database, "..", "logs");
   async function boot(logDir?: string) {
     const child = spawn(process.execPath, [join(import.meta.dirname, "gateway.ts")], {
-      env: { AGORA_DB: database, AGORA_ACCESS: JSON.stringify(entries), AGORA_LOG_DIR: logDir },
+      env: { HUBDEK_DB: database, HUBDEK_ACCESS: JSON.stringify(entries), HUBDEK_LOG_DIR: logDir },
     });
     t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL"); });
     let stderr = "";

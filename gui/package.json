@@ -1,0 +1,15 @@
+{
+  "name": "hubdek-gui",
+  "productName": "Hubdek",
+  "private": true,
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "test:renderer": "electron renderer.live.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.1"
+  }
+}

@@ -2,7 +2,8 @@ import { once } from "node:events";
 import { lstatSync, unlinkSync } from "node:fs";
 import { createServer, request, type ServerResponse } from "node:http";
 import { createConnection } from "node:net";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
+import { brand, dataHome, mcpProfile, prefix, setting, type McpName } from "../naming.ts";
 import { z } from "zod";
 import type { Hooks } from "../agent/contract.ts";
 import { nativeToolNames } from "../agent/adapters/claude-sdk.ts";
@@ -40,7 +41,7 @@ const command = z.discriminatedUnion("action", [
     preview_interval_ms: z.number().int().min(0).max(1000).optional() }),
 ]);
 
-function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks["onEvent"]) {
+function dispatch(app: Application, mcpName: McpName, op: z.infer<typeof command>, onEvent?: Hooks["onEvent"]) {
   if (op.action === "list") return app.list();
   if (op.action === "gateway") return app.gateway();
   if (op.action === "describe") return app.describe(op.instance_id);
@@ -63,8 +64,8 @@ function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks
       approve: async ({ tool, input }) => {
         if (op.allow_native_tools?.some(name => name === tool)) return app.status(id).adapter === "claude-sdk";
         const call = input as { server?: string; tool?: string };
-        return op.allow_communication === true && call?.server === "agora" && tool === "agora: " + call.tool &&
-          typeof call.tool === "string" && app.toolNames(id).includes(call.tool);
+        return op.allow_communication === true && call?.server === mcpName && typeof call.tool === "string" &&
+          tool === mcpName + ": " + call.tool && app.toolNames(id).includes(call.tool);
       },
     });
   }
@@ -109,7 +110,9 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
   // Reject custom path conflicts before restoring any auto-started sessions.
   const custom = options.socketPath !== undefined;
   const previous = custom ? await staleSocket(path) : undefined;
-  const app = await startApplication(options);
+  const profile = mcpProfile(options.directory);
+  const mcpName = options.tools?.mcpName ?? profile.name;
+  const app = await startApplication({ ...options, tools: { ...options.tools, mcpName } });
   const watchers = new Set<ServerResponse>();
   let stopping = false;
   const server = createServer(async (req, res) => {
@@ -154,7 +157,7 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
           res.write(line);
         };
         const preview = previews(write, op.preview_interval_ms);
-        const result = await Promise.resolve(dispatch(app, op, event => {
+        const result = await Promise.resolve(dispatch(app, mcpName, op, event => {
           if (op.include_activity && event.type === "activity") {
             preview.flush();
             write(event);
@@ -162,7 +165,7 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
         })).finally(preview.flush);
         endStream(res, result);
       } else {
-        const result = await dispatch(app, op);
+        const result = await dispatch(app, mcpName, op);
         res.end(JSON.stringify(result));
       }
     } catch (error) {
@@ -174,6 +177,7 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
     }
   });
   try {
+    if (mcpName === profile.name) profile.initialize?.();
     // Only the exclusive DB owner may remove the exact socket we probed.
     const stale = custom ? previous : await staleSocket(path);
     if (stale) {
@@ -207,7 +211,7 @@ function completed(line: string) {
 }
 
 async function client(directory: string, body?: { action: string }) {
-  const req = request({ socketPath: socketPath(directory, process.env.AGORA_SOCKET), agent: false,
+  const req = request({ socketPath: socketPath(directory, setting("SOCKET")), agent: false,
     path: body ? "/" : "/events", method: body ? "POST" : "GET" });
   const response = once(req, "response");
   req.end(body && JSON.stringify(body));
@@ -238,12 +242,12 @@ async function client(directory: string, body?: { action: string }) {
 }
 
 if (import.meta.main) {
-  const directory = resolve(process.env.AGORA_HOME ?? ".agora");
   const [action = "serve", raw, ...extra] = process.argv.slice(2);
   try {
     if (extra.length || (raw && ["serve", "watch"].includes(action))) throw new Error("invalid_request");
     if (["help", "--help", "-h"].includes(action)) {
-      console.log(`node application/api.ts <action> [JSON]
+      console.log(`${brand}
+node application/api.ts <action> [JSON]
 serve | watch | list | gateway
 describe {instance_id} | open {session_id,instance_id,cwd}
 status {session_id[,include_cwd]} | start | stop | discover {session_id}
@@ -252,18 +256,21 @@ run {session_id,run_id,input[,stream,include_activity,timeout_ms,attachments,all
 inspect | cancel {session_id,run_id}
 control {session_id,run_id,control:"model"|"compact"[,value]}
 confirm_stopped {session_id,run_id,verified_stopped:true,evidence}
-AGORA_HOME  AGORA_SOCKET  AGORA_INSTANCES  AGORA_RUN_TIMEOUT_MS  AGORA_ALLOW_CONTROL  AGORA_ALLOW_RECOVERY`);
+${["HOME", "SOCKET", "INSTANCES", "RUN_TIMEOUT_MS", "ALLOW_CONTROL", "ALLOW_RECOVERY",
+  "COMMUNICATION", "ACTIONS", "LOG_DIR"].map(key => prefix + key).join("  ")}`);
     } else if (action === "serve") {
-      const instances = JSON.parse(process.env.AGORA_INSTANCES ?? "{}");
-      const communication = JSON.parse(process.env.AGORA_COMMUNICATION ?? "{}");
-      const grants = process.env.AGORA_ACTIONS === undefined ? undefined : JSON.parse(process.env.AGORA_ACTIONS);
+      const directory = dataHome();
+      const instances = JSON.parse(setting("INSTANCES") ?? "{}");
+      const communication = JSON.parse(setting("COMMUNICATION") ?? "{}");
+      const rawGrants = setting("ACTIONS");
+      const grants = rawGrants === undefined ? undefined : JSON.parse(rawGrants);
       // Only the private management socket accepts explicit operator attestations.
-      const verifyStop = process.env.AGORA_ALLOW_RECOVERY === "1" ? () => true : undefined;
-      const allowControl = process.env.AGORA_ALLOW_CONTROL === "1" ? () => true : undefined;
-      const budget = process.env.AGORA_RUN_TIMEOUT_MS;
-      const ready = serve({ directory, socketPath: process.env.AGORA_SOCKET, instances, communication,
+      const verifyStop = setting("ALLOW_RECOVERY") === "1" ? () => true : undefined;
+      const allowControl = setting("ALLOW_CONTROL") === "1" ? () => true : undefined;
+      const budget = setting("RUN_TIMEOUT_MS");
+      const ready = serve({ directory, socketPath: setting("SOCKET"), instances, communication,
         tools: { grants }, verifyStop, allowControl,
-        runTimeoutMs: budget === undefined ? undefined : Number(budget), logDirectory: process.env.AGORA_LOG_DIR });
+        runTimeoutMs: budget === undefined ? undefined : Number(budget), logDirectory: setting("LOG_DIR") });
       let stopping = false;
       async function stop() {
         if (stopping) return;
@@ -275,8 +282,8 @@ AGORA_HOME  AGORA_SOCKET  AGORA_INSTANCES  AGORA_RUN_TIMEOUT_MS  AGORA_ALLOW_CON
       process.once("SIGINT", stop);
       await ready;
       if (!stopping) console.log('{"status":"ready"}');
-    } else if (action === "watch") await client(directory);
-    else await client(directory, { ...JSON.parse(raw ?? "{}"), action });
+    } else if (action === "watch") await client(dataHome());
+    else await client(dataHome(), { ...JSON.parse(raw ?? "{}"), action });
   } catch (error) {
     console.error(JSON.stringify({ error: error instanceof SyntaxError ? "invalid_json" : reason(error) }));
     process.exitCode = 1;

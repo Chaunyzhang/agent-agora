@@ -7,6 +7,7 @@ import { aliases, menu, reservedTools, startTools, type Peer } from "./mcp.ts";
 import { createInteraction, directActions, type Options } from "../interaction/invoke.ts";
 import type { Configuration } from "../interaction/settings.ts";
 import type { AgentRuntime } from "./runtime.ts";
+import { slug, type McpName } from "../naming.ts";
 
 type Member = {
   token: string; title?: string; targets?: readonly string[]; discover?: readonly string[];
@@ -31,7 +32,7 @@ function key(kind: string, address: string, id: string) {
   return kind + ":" + createHash("sha256").update(JSON.stringify([address, id])).digest("hex");
 }
 
-export type ToolOptions = Omit<Options, "defaults"> & { grants?: Configuration };
+export type ToolOptions = Omit<Options, "defaults"> & { grants?: Configuration; mcpName?: McpName };
 
 // Membership is opt-in. The runtime owns session facts, the gateway owns all messages.
 export async function startCommunication(url: string, addresses: ReadonlySet<string> = new Set(),
@@ -60,7 +61,9 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
     defaultScope = false;
   }
   if (options?.grants !== undefined) configureActions(options.grants);
-  const mcp = await startTools(token => keys.get(token));
+  const name = options?.mcpName ?? slug;
+  const claudeTool = (tool: string) => `mcp__${name}__${tool}`;
+  const mcp = await startTools(token => keys.get(token), name);
   let closed = false;
 
   function join(runtime: AgentRuntime, address: string, { token, title, targets, discover, getTitle }: Member) {
@@ -187,16 +190,16 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
   return {
     join, toolNames, configureActions,
     contact: (id: string) => ({ url: mcp.url, token: get(id).key }),
-    claudeToolsFor: (s: Session) => toolNames(s.session_id).map(name => "mcp__agora__" + name),
+    claudeToolsFor: (s: Session) => toolNames(s.session_id).map(claudeTool),
     has: (id: string) => members.has(id),
     acpServers: (session: Session) => [{
-      name: "agora", type: "http" as const, url: mcp.url,
+      name, type: "http" as const, url: mcp.url,
       headers: [{ name: "Authorization", value: authorization(session) }],
     }],
     claudeServers: (session: Session) => ({
-      agora: { type: "http" as const, url: mcp.url, alwaysLoad: true, headers: { Authorization: authorization(session) } },
+      [name]: { type: "http" as const, url: mcp.url, alwaysLoad: true, headers: { Authorization: authorization(session) } },
     }),
-    claudeTools: aliases.map(name => "mcp__agora__" + name),
+    claudeTools: aliases.map(claudeTool),
     async close() {
       if (closed) return;
       closed = true;

@@ -19,7 +19,7 @@ const local = { timeout: 10_000 };
 const peer = join(import.meta.dirname, "fixtures", "acp-peer.ts");
 
 async function setup(t: TestContext, addresses?: ReadonlySet<string>) {
-  const dir = mkdtempSync(join(tmpdir(), "agora-contact-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-contact-"));
   const cursorFile = join(dir, "inbox");
   const entries = new Map(["A", "B", "C"].map(from => [
     "access-" + from, { from, read: [from], write: ["A", "B", "C"] },
@@ -220,7 +220,7 @@ test("批量发送遇到网关不可用立即停止，重启后从原位置按�
 });
 
 test("ACP 创建和恢复均按会话传入工具，未协商 HTTP 时拒绝", local, async t => {
-  const dir = mkdtempSync(join(tmpdir(), "agora-acp-mcp-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-acp-mcp-"));
   const base = { agent: "peer", command: process.execPath, args: [peer, "mcp"] };
   const rt = new AgentRuntime(join(dir, "runs"), new Map([
     ["ok", acp({ ...base, mcpServers: s => [{ name: s.session_id, command: process.execPath, args: [], env: [] }] })],
@@ -236,7 +236,7 @@ test("ACP 创建和恢复均按会话传入工具，未协商 HTTP 时拒绝", l
   }
   for (const [input, expected] of [["approve-known", "once"], ["approve-unknown", "deny"]]) {
     const output = await rt.run({ session_id: "alpha", run_id: input, input }, {
-      approve: async req => req.tool === "agora: send_message" &&
+      approve: async req => req.tool === "hubdek: send_message" &&
         (req.input as { arguments: { to: string } }).arguments.to === "B",
     });
     assert.equal(output.type, "finished");
@@ -250,7 +250,7 @@ test("命令行发现和发送只写 JSON，失效凭证返回非零退出码", 
   const { a } = await setup(t);
   const call = (name: string, args: object, token: string = a.mcp.token) => promisify(execFile)(
     process.execPath, [join(import.meta.dirname, "contact.ts"), name, JSON.stringify(args)],
-    { env: { AGORA_MCP_URL: a.mcp.url, AGORA_MCP_TOKEN: token } },
+    { env: { HUBDEK_MCP_URL: a.mcp.url, HUBDEK_MCP_TOKEN: token } },
   );
   const sessions = JSON.parse((await call("list_sessions", {})).stdout);
   assert.equal(sessions.self, "A");

@@ -1,4 +1,4 @@
-# agent-agora 消息核心与 Agent 接入
+# Hubdek 消息核心与 Agent 接入
 
 服务只监听本机 `127.0.0.1`。正式消息只经网关写入，网关在运行期间独占 SQLite 文件。订阅者各自保存阅读进度。同址多条连接各收一份，谁能执行、是否已经执行由外部程序判断。
 
@@ -11,12 +11,23 @@
 | `allow-list.ts` | 解析允许列表，按凭证给出身份与操作权限 |
 | `observation.ts` | 按连接汇总流式发布，隔离观察回调的异常并限制积压 |
 | `runtime-log.ts` | 可拔掉的运行日志插件 |
+| `naming.ts` | 品牌名、新旧环境变量、应用数据目录与 MCP 名称选择 |
+
+## 从 agent-agora 升级到 Hubdek
+
+关闭旧后台，保留原工作目录和实例配置。需要备份时，在进程退出后复制整个私有数据目录，保留 0700 权限、工作区、隐藏文件和收件游标。恢复时使用原绝对路径，已保存的会话会使用该路径及 Agent 原生会话引用。
+
+- 新安装默认使用启动目录下的 `.hubdek/`。已有 `.agora/` 时继续原地使用。两者同时存在会报告 `ambiguous_home`，需指定 `HUBDEK_HOME`。后台和客户端应使用同一绝对路径。
+- 新配置使用 `HUBDEK_*`。同名的旧 `AGORA_*` 配置仍可用，值冲突时报告 `conflicting_configuration`。MCP 地址和令牌必须来自同一组变量。原有 `PRODUCT_*` 设置不变。
+- 应用和产品后台按数据目录选定一个 MCP 名称。`.agora` 沿用 `agora`，`.hubdek` 使用 `hubdek`。新建的自定义目录包含空标记 `.hubdek-mcp`，已有运行库且缺少标记的自定义目录沿用旧名。每个目录只挂载一套工具，旧提示词和授权名称保持一致。
+- 嵌入程序直接调用 `startApplication` 时可传入 `tools.mcpName`。使用旧目录时先调用 `mcpProfile(directory)`，将返回的 `name` 用于工具配置，成功启动后调用 `profile.initialize?.()`。独立网关继续使用原来的数据库文件名。
+- 新日志文件以 `hubdek-` 开头。旧日志保留原名，读取历史日志时应兼容两种前缀。
 
 ## 启动和验证
 
 使用 Node.js 24.16 或以上，运行 `npm ci`。用 `npm run typecheck` 和 `npm test` 检查类型并运行磁盘及网络测试。只部署网关和 ACP 时可用 `npm ci --omit=dev --omit=optional`。完整测试与类型检查需要默认安装。缺少 Claude SDK 时，只有启动对应会话才返回 `sdk_missing`。
 
-用环境变量 `AGORA_ACCESS` 提供凭证到权限的 JSON 映射。下面两个占位符须替换成不同的私有随机令牌，避免把实际凭证写进仓库。
+用环境变量 `HUBDEK_ACCESS` 提供凭证到权限的 JSON 映射。下面两个占位符须替换成不同的私有随机令牌，避免把实际凭证写进仓库。
 
 ```json
 {
@@ -25,7 +36,7 @@
 }
 ```
 
-运行 `node gateway.ts`，从标准输出读取连接地址。默认使用空闲端口和工作目录下的 `messages.sqlite3`，可用 `AGORA_PORT` 和 `AGORA_DB` 指定。握手请求头为 `Authorization: Bearer <令牌>`。缺少有效凭证返回 401，鉴权回调异常返回 503，超过 5 秒返回 504。
+运行 `node gateway.ts`，从标准输出读取连接地址。默认使用空闲端口和工作目录下的 `messages.sqlite3`，可用 `HUBDEK_PORT` 和 `HUBDEK_DB` 指定。握手请求头为 `Authorization: Bearer <令牌>`。缺少有效凭证返回 401，鉴权回调异常返回 503，超过 5 秒返回 504。
 
 连接身份决定发件地址。允许列表中的 `read` 授权指定收件地址的历史与实时内容，`write` 授权向目标发送正式消息和临时内容，`readSent` 单独授权读取指定发件地址的全部已发消息，默认关闭。嵌入时可以通过 `startGateway` 的 `authenticate` 回调分别判断四种通道权限和发件历史权限。
 
@@ -51,7 +62,7 @@
 
 ## 可选运行日志
 
-设置 `AGORA_LOG_DIR` 后启动，插件向该目录追加 JSONL 文件，每个文件约 8 MiB 后换新，旧文件由使用者管理。取消该变量后启动，消息查询和订阅不受影响。嵌入时也可注入自己的 `observe` 回调。
+设置 `HUBDEK_LOG_DIR` 后启动，插件向该目录追加 JSONL 文件，每个文件约 8 MiB 后换新，旧文件由使用者管理。取消该变量后启动，消息查询和订阅不受影响。嵌入时也可注入自己的 `observe` 回调。
 
 日志插件独立接收只读记录，只写入约定的字段，包括时间、操作、连接编号、状态、错误码以及适用的序号、耗时、数量和短 ID。不要把秘密放进 ID。正文、元数据、临时内容和握手凭证不写入日志。连续实时发布按连接汇总，在下一项其他操作、累计 4096 次或断开时记录。`queued` 表示当次进入连接发送队列的份数，不能证明对方已处理。观察积压或进程中断时可能缺失诊断记录。文件写入失败会在标准错误输出 `runtime_log_unavailable`，正式历史始终以 SQLite 为准。
 
@@ -89,7 +100,7 @@
 
 ### 调用示例
 
-在项目根目录使用 Node.js 的 ES 模块环境。准备好网关地址 `AGORA_URL`、发件身份为 B 的令牌 `AGORA_TOKEN`、受信任的工作目录 `AGENT_CWD` 和已发给 B 的消息 ID `MESSAGE_ID`。调用真实 Agent 需要相应的安装、授权与可用额度。示例的执行编号由调用方提供，每一次独立执行都应使用唯一值。
+在项目根目录使用 Node.js 的 ES 模块环境。准备好网关地址 `HUBDEK_URL`、发件身份为 B 的令牌 `HUBDEK_TOKEN`、受信任的工作目录 `AGENT_CWD` 和已发给 B 的消息 ID `MESSAGE_ID`。调用真实 Agent 需要相应的安装、授权与可用额度。示例的执行编号由调用方提供，每一次独立执行都应使用唯一值。
 
 ```js
 import { AgentRuntime } from "./agent/runtime.ts";
@@ -105,7 +116,7 @@ const runtime = new AgentRuntime("agent-runs.sqlite3", instances);
 try {
   runtime.open("conversation-b", "local-1", process.env.AGENT_CWD);
   const { result, delivery } = await replyOnce(runtime, {
-    url: process.env.AGORA_URL, token: process.env.AGORA_TOKEN, address: "B",
+    url: process.env.HUBDEK_URL, token: process.env.HUBDEK_TOKEN, address: "B",
     message_id: process.env.MESSAGE_ID, session_id: "conversation-b", run_id: process.env.RUN_ID,
   });
   console.log(result.status, delivery);
@@ -132,7 +143,7 @@ try {
 
 ## 会话之间的通信
 
-应用后台按会话提供 `discover`、`send` 和 `reply`。可通过 `AGORA_ACTIONS` 单独配置动作权限，例如 `{"sessions":[{"session_id":"A","enabled":["discover","send","reply"]},{"session_id":"B","enabled":["discover","reply"]}]}`。有扩展动作时会提供按需搜索和调用。详见[动作授权、CLI 批量调用与恢复](interaction/README.md)。
+应用后台按会话提供 `discover`、`send` 和 `reply`。可通过 `HUBDEK_ACTIONS` 单独配置动作权限，例如 `{"sessions":[{"session_id":"A","enabled":["discover","send","reply"]},{"session_id":"B","enabled":["discover","reply"]}]}`。有扩展动作时会提供按需搜索和调用。详见[动作授权、CLI 批量调用与恢复](interaction/README.md)。
 
 嵌入宿主调用 `app.configureActions(grants)` 后，MCP 服务端立即按新授权检查后续请求。Claude SDK 在连接时读取工具名清单。若新授权增加了工具入口（例如首次出现 `search_tools` 和 `call_tool`），请等对应会话空闲后调用 `stop` 和 `start` 重新连接。撤权无需等待重连。
 
@@ -150,7 +161,7 @@ try {
 
 每个收件程序为每个地址单独指定游标文件。回调正常返回即确认消费，先检查执行状态，处理未完成时抛错，接收器会停在上一个成功位置。未提供文件时只保留内存进度，新订阅从头补收。同条消息交给同一运行库时使用固定执行号，重复调用返回先前状态。保留 `listen` 的返回值，用 `await inbox.done` 获取停止原因，断线后由宿主用同一文件重新订阅。用 `await inbox.close()` 主动停止。外层自行决定对历史消息、忙碌或不确定执行如何处理。
 
-命令行使用同一组 MCP 工具。将本会话的临时地址及令牌分别放入 `AGORA_MCP_URL`、`AGORA_MCP_TOKEN`，输出为 JSON，失败退出码为 1。
+命令行使用同一组 MCP 工具。将本会话的临时地址及令牌分别放入 `HUBDEK_MCP_URL`、`HUBDEK_MCP_TOKEN`，输出为 JSON，失败退出码为 1。
 
 ```sh
 node agent/contact.ts list_sessions
@@ -165,14 +176,14 @@ node agent/contact.ts send_message '{"to":"B","content":"你好","request_id":"g
 
 ### 启动与连接
 
-管理接口通过本机 Unix Socket 工作，使用 HTTP 请求和持续的事件流。默认数据目录为项目下的 `.agora/`。可用 `AGORA_HOME` 指定同一个私有目录，要求属于当前用户、仅本人可访问。套接字路径上限为 103 个 UTF-8 字节。数据目录太长时，在后台和管理 CLI 同时设置 `AGORA_SOCKET` 为较短的绝对路径，父目录须已存在且仅本人可访问。嵌入服务可传 `socketPath`。使用 `node application/api.ts --help` 可离线查看参数。每个数据目录只运行一个后台。能访问该套接字的程序可控制所有会话，请仅交给受信的本机程序使用。
+管理接口通过本机 Unix Socket 工作，使用 HTTP 请求和持续的事件流。默认数据目录为项目下的 `.hubdek/`。可用 `HUBDEK_HOME` 指定同一个私有目录，要求属于当前用户、仅本人可访问。套接字路径上限为 103 个 UTF-8 字节。数据目录太长时，在后台和管理 CLI 同时设置 `HUBDEK_SOCKET` 为较短的绝对路径，父目录须已存在且仅本人可访问。嵌入服务可传 `socketPath`。使用 `node application/api.ts --help` 可离线查看参数。每个数据目录只运行一个后台。能访问该套接字的程序可控制所有会话，请仅交给受信的本机程序使用。
 
 为每个后台分配独立的套接字路径。重启时，只有当前用户的套接字明确拒绝连接（`ECONNREFUSED`）、后台已取得应用库独占锁、复查仍为同一文件时，才会清理残留的套接字。活跃监听、探测超时、普通文件和符号链接均按路径冲突处理。
 
-`AGORA_INSTANCES` 是后台启动时提供的实例配置，键为 `instance_id`。不配置时可启动空后台。下面的示例要求本机已安装并登录要使用的 Agent，`codex-acp` 可从 PATH 执行，也可将 `command` 设为绝对路径。
+`HUBDEK_INSTANCES` 是后台启动时提供的实例配置，键为 `instance_id`。不配置时可启动空后台。下面的示例要求本机已安装并登录要使用的 Agent，`codex-acp` 可从 PATH 执行，也可将 `command` 设为绝对路径。
 
 ```sh
-export AGORA_INSTANCES='{"local":{"adapter":"acp","agent":"codex","command":"codex-acp","args":[],"env":{"INITIAL_AGENT_MODE":"read-only"}},"claude":{"adapter":"claude-sdk"}}'
+export HUBDEK_INSTANCES='{"local":{"adapter":"acp","agent":"codex","command":"codex-acp","args":[],"env":{"INITIAL_AGENT_MODE":"read-only"}},"claude":{"adapter":"claude-sdk"}}'
 npm run app
 ```
 
@@ -198,18 +209,18 @@ npm run --silent app -- stop '{"session_id":"B"}'
 - `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，`allow_communication: true` 仅放行本次调用中该会话的通信工具入口。Claude SDK 在加入通信时按会话挂载工具。两条路径都要通过实际动作和目标检查。ACP 的本机工具由外部 Agent 及其权限配置管理。
 - Claude SDK 内置工具默认关闭。实例可以在 `native_tools` 列出 `Read`、`Glob`、`Grep`、`Write`、`Edit`、`Bash` 的子集。管理 CLI 还要为每次 `run` 设置 `allow_native_tools`，例如 `["Read"]`。仅两边都列出的名字可用，通信授权不授予文件和命令权限。嵌入时用 `app.run` 的 `approve` 根据当前会话、执行编号、工具和具体参数逐次审批。宿主未批准、审批异常或请求被取消都拒绝执行。自建适配器使用 `nativeTools`。SDK 的 MCP 预授权与此分开。
 - 工具名授权没有限定目录、文件和命令内容。特别是 `Bash` 能执行本机命令，仅可在受信环境显式开启。需要限制文件或命令范围时，配合系统隔离与按参数审批。
-- 管理 CLI 的 `describe` 接受 `instance_id`，返回实例声明的能力。`status` 接受 `session_id`，返回当前连接协商的 `resume` 与 `actions`。列表不包含模型选项。控制默认关闭。在受信后台设置 `AGORA_ALLOW_CONTROL=1` 或嵌入时提供 `allowControl`。示例为 `node application/api.ts control '{"session_id":"A","run_id":"change-1","control":"model","value":"模型选项"}'`。从会话的可用值中选取模型。原生压缩用 `"control":"compact"` 并省略 `value`。命令体的 `action` 留给管理接口路由。两种操作均登记执行编号、遵守会话互斥，且只在收到完成回执时退出 0。
-- 设置 `AGORA_RUN_TIMEOUT_MS` 或 `startApplication({…, runTimeoutMs})` 调整普通执行时限，单次 `run` 传 `timeout_ms` 覆盖。取值 1 到 2147483647 毫秒，默认 120000，不影响预热握手。管理端可传本次输入的 `attachments` 数组，每项为 `{name, uri}`。原生接入不支持时返回 `unsupported_attachments`。不会在消息之间转移附件。
+- 管理 CLI 的 `describe` 接受 `instance_id`，返回实例声明的能力。`status` 接受 `session_id`，返回当前连接协商的 `resume` 与 `actions`。列表不包含模型选项。控制默认关闭。在受信后台设置 `HUBDEK_ALLOW_CONTROL=1` 或嵌入时提供 `allowControl`。示例为 `node application/api.ts control '{"session_id":"A","run_id":"change-1","control":"model","value":"模型选项"}'`。从会话的可用值中选取模型。原生压缩用 `"control":"compact"` 并省略 `value`。命令体的 `action` 留给管理接口路由。两种操作均登记执行编号、遵守会话互斥，且只在收到完成回执时退出 0。
+- 设置 `HUBDEK_RUN_TIMEOUT_MS` 或 `startApplication({…, runTimeoutMs})` 调整普通执行时限，单次 `run` 传 `timeout_ms` 覆盖。取值 1 到 2147483647 毫秒，默认 120000，不影响预热握手。管理端可传本次输入的 `attachments` 数组，每项为 `{name, uri}`。原生接入不支持时返回 `unsupported_attachments`。不会在消息之间转移附件。
 - `stream: true` 配合 `include_activity: true` 可在预览中接收 `tool`、`permission`、`usage` 事件。活动出现前先送出缓存文本，最终正文保持原样。事件不带工具参数，供调用方决定展示方式。
 - 受信的管理程序可用 `cancel` 同时指定 `session_id` 和原调用的 `run_id`。`requested: true` 仅表示已请求中止，仍需等待原 `run` 的回执并确认会话已解除占用。`stop` 仍用于关闭空闲会话。Agent 的 MCP 工具没有取消权限。
 - `status` 的 `last_run` 记录最近一次执行。连接空闲与执行成功是两回事。管理 CLI 的 `run` 仅在本次或原回执的状态为 `completed` 时退出 0，流式和普通请求一致。启动失败时观察事件 `agent.connect_failed` 会记录原因码，例如 `command_not_found`、`permission_denied`、`process_exited`、`protocol_mismatch`。日志不含命令参数或原始错误。
-- 宿主异常退出，且无法自动核实旧执行停止时，保留占用。只有管理者已从外部确认旧执行停止，才可在启动后台时显式开启 `AGORA_ALLOW_RECOVERY=1` 并调用 `confirm_stopped`，传原 `session_id`、原 `run_id`、`verified_stopped: true` 和 `evidence`（核实记录编号，只用字母数字开头及字母数字、点、横线、下划线、冒号，至多 128 字符）。不要填入密钥。该开关信任私有套接字的操作者，不自动证明远端任务已停。嵌入宿主可提供 `verifyStop` 严格校验。成功只写入 `release_ref` 和 `released_at`，结果保留 `unknown`。无法核实时请保持占用。
-- 人工确认成功写入运行库后，运行时发出一次 `agent.recovery_confirmed` 观察事件。启用 `AGORA_LOG_DIR` 可在运行日志中查看该事件，原执行状态仍为 `unknown`。核实依据只存入运行库。拒绝或重复确认不会产生成功事件。
-- 使用同一目录和实例配置重启。实例配置、临时凭证及连接状态均不写入设置表。单个会话恢复失败时检查该行的 `error`，其余会话仍可使用。排除订阅故障后可显式再次 `start`。如需记录运行事件可设置 `AGORA_LOG_DIR`。
+- 宿主异常退出，且无法自动核实旧执行停止时，保留占用。只有管理者已从外部确认旧执行停止，才可在启动后台时显式开启 `HUBDEK_ALLOW_RECOVERY=1` 并调用 `confirm_stopped`，传原 `session_id`、原 `run_id`、`verified_stopped: true` 和 `evidence`（核实记录编号，只用字母数字开头及字母数字、点、横线、下划线、冒号，至多 128 字符）。不要填入密钥。该开关信任私有套接字的操作者，不自动证明远端任务已停。嵌入宿主可提供 `verifyStop` 严格校验。成功只写入 `release_ref` 和 `released_at`，结果保留 `unknown`。无法核实时请保持占用。
+- 人工确认成功写入运行库后，运行时发出一次 `agent.recovery_confirmed` 观察事件。启用 `HUBDEK_LOG_DIR` 可在运行日志中查看该事件，原执行状态仍为 `unknown`。核实依据只存入运行库。拒绝或重复确认不会产生成功事件。
+- 使用同一目录和实例配置重启。实例配置、临时凭证及连接状态均不写入设置表。单个会话恢复失败时检查该行的 `error`，其余会话仍可使用。排除订阅故障后可显式再次 `start`。如需记录运行事件可设置 `HUBDEK_LOG_DIR`。
 
 ### 独立读者、独立地址与通信范围
 
-可通过 `startApplication` 的 `communication` 参数或后台启动时的 `AGORA_COMMUNICATION` JSON 传入配置。省略配置时保留原有会话互通行为。配置由宿主提供，切换配置需重启后台，不写入数据库。下面的令牌是占位符，实际使用时应分别生成私有随机值并由宿主注入。
+可通过 `startApplication` 的 `communication` 参数或后台启动时的 `HUBDEK_COMMUNICATION` JSON 传入配置。省略配置时保留原有会话互通行为。配置由宿主提供，切换配置需重启后台，不写入数据库。下面的令牌是占位符，实际使用时应分别生成私有随机值并由宿主注入。
 
 ```json
 {

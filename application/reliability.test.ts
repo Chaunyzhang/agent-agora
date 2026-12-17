@@ -186,7 +186,7 @@ for (const single of [true, false]) {
 function cli(dir: string, id: string) {
   return promisify(execFile)(process.execPath, [join(import.meta.dirname, "api.ts"), "run",
     JSON.stringify({ session_id: "A", run_id: id, input: "中文输出", stream: true })],
-    { env: childEnvironment({ AGORA_HOME: dir }) });
+    { env: childEnvironment({ HUBDEK_HOME: dir }) });
 }
 
 test("CLI 原样传出跨数据块的中文、U+2028 和 U+2029，预览和终态都完整", local, async t => {
