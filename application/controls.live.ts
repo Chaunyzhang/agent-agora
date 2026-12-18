@@ -11,7 +11,7 @@ import { serve } from "./api.ts";
 import { startApplication } from "./host.ts";
 
 function temp(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "ag-ctl-"));
+  const root = mkdtempSync(join(tmpdir(), "hubdek-ctl-"));
   const cwd = join(root, "empty"), directory = join(root, "app");
   mkdirSync(cwd);
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -14,7 +14,7 @@ const driver = { adapter: "acp" as const, agent: "test", command: process.execPa
 const instances = { test: driver };
 
 function temp(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "ag-ctl-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-ctl-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

@@ -52,7 +52,7 @@ function snapshot(directory: string) {
 test("three online Codex sessions, live MCP, offline delivery and full application restart", {
   timeout: 540_000,
 }, async t => {
-  const directory = mkdtempSync(join(tmpdir(), "ag-live-"));
+  const directory = mkdtempSync(join(tmpdir(), "hubdek-live-"));
   const cwd = join(directory, "empty");
   mkdirSync(cwd);
   const config = {

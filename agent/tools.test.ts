@@ -21,7 +21,7 @@ const limit = { timeout: 15_000 };
 type Ticket = Parameters<typeof connectTools>[0];
 
 async function setup(t: TestContext, options: ToolOptions = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "ag-tools-"));
+  const directory = mkdtempSync(join(tmpdir(), "hubdek-tools-"));
   const app = await startApplication({ directory, instances: { local: { adapter: "claude-sdk" } },
     tools: { grants: grant(core), ...options } });
   t.after(async () => { await app.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -61,35 +61,34 @@ async function cli(ticket: Ticket, name: string, args: object, exit = 0) {
   return JSON.parse(raw);
 }
 
-test("会话权限覆盖原命令、MCP、通用调用和 CLI，回复只能发给真实发件人", limit, async t => {
+test("会话权限覆盖 MCP、通用调用和 CLI，回复只能发给真实发件人", limit, async t => {
   const { app } = await setup(t);
   const a = await client(t, app.contact("A")), b = await client(t, app.contact("B"));
   const c = await client(t, app.contact("C"));
   assert.deepEqual((await a.tools()).map(x => x.name), core);
   assert.deepEqual((await b.tools()).map(x => x.name), ["discover", "reply"]);
   assert.deepEqual(await c.tools(), []);
-  assert.equal((await c.call("list_sessions", {})).code, "action_disabled");
+  assert.equal((await c.call("discover", {})).code, "action_disabled");
   const list = await a.call("discover", {});
   assert.equal(list.sessions.length, 2);
   assert.ok(!("state" in list.sessions[0]));
   const first = await a.call("send", { to: "B", content: "hi" });
   const direct = { to: "A", content: "not allowed" };
-  for (const name of ["send", "send_message"]) {
-    assert.equal((await b.call(name, direct)).code, "action_disabled");
-    assert.equal((await cli(app.contact("B"), name, direct, 1)).code, "action_disabled");
-  }
+  assert.equal((await b.call("send", direct)).code, "action_disabled");
+  assert.equal((await cli(app.contact("B"), "send", direct, 1)).code, "action_disabled");
+  assert.equal((await b.call("not_published", direct)).code, "unknown_action");
+  assert.equal((await cli(app.contact("B"), "not_published", direct, 1)).code, "unknown_action");
   const bypass = { name: "send", arguments: direct };
   assert.equal((await b.call("call_tool", bypass)).code, "action_disabled");
   assert.equal((await cli(app.contact("B"), "call_tool", bypass, 1)).code, "action_disabled");
   const answer = { reply_to: first.id, content: "yes", request_id: "x" };
-  assert.equal((await b.call("send_message", { ...answer, to: "C" })).code, "invalid_request");
   assert.equal((await b.call("reply", { ...answer, to: "C" })).code, "invalid_request");
-  const stored = await b.call("send_message", { ...answer, to: "A" });
+  const stored = await b.call("reply", answer);
   assert.equal(stored.to, "A");
   assert.equal((await app.read("A", stored.id)).content, "yes");
   assert.deepEqual(await cli(app.contact("B"), "reply", answer), stored);
   app.configureActions({ sessions: [] });
-  assert.equal((await b.call("send_message", { ...answer, to: "A" })).code, "action_disabled");
+  assert.equal((await b.call("reply", answer)).code, "action_disabled");
 });
 
 test("200 个动作只公开 5 个入口，搜索预算、中文、精确查询、输出校验与撤权", limit, async t => {

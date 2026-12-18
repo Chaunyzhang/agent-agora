@@ -2,11 +2,9 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { mcpProfile } from "../naming.ts";
 import { startApplication, type Application } from "../application/host.ts";
 import type { Configuration } from "../interaction/settings.ts";
 import { createChat, ids, receipt, directChatPolicy, allowAgentAction } from "./chat.ts";
-import { createExchange } from "./exchange.ts";
 import { openMail, type Mail } from "./mail.ts";
 import { key, ProductStore, type Letter } from "./store.ts";
 
@@ -22,15 +20,19 @@ const commands = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("history"), target, ...page }),
   z.strictObject({ action: z.enum(["start", "stop", "join"]), session_id }),
   z.strictObject({ action: z.literal("send"), target, request_id, content: text.refine(s => !!s.trim()) }),
-  z.strictObject({ action: z.literal("exchange"), from: session_id, to: session_id, request_id,
-    content: text.refine(s => !!s.trim()) }),
   z.strictObject({ action: z.literal("turn"), request_id }),
   z.strictObject({ action: z.literal("star"), contact_id, starred: z.boolean() }),
   z.strictObject({ action: z.literal("create"), instance_id: text, title: text.trim().min(1).max(256), request_id }),
 ]);
 
 type Options = Pick<Parameters<typeof startApplication>[0], "directory" | "instances" | "communication" | "runTimeoutMs"> & {
-  owner?: string; sessions?: string[]; replySessions?: string[]; grants?: Configuration; exchangePair?: string[];
+  owner?: string; sessions?: string[]; replySessions?: string[]; grants?: Configuration;
+};
+
+// A misspelled restriction must not enable the default policy.
+const optionKeys: Record<keyof Options, true> = {
+  directory: true, instances: true, communication: true, runTimeoutMs: true,
+  owner: true, sessions: true, replySessions: true, grants: true,
 };
 
 function sessionSet(input: unknown) {
@@ -41,6 +43,7 @@ function sessionSet(input: unknown) {
 }
 
 export async function startProduct(options: Options, emit: (event: object) => void) {
+  if (Object.keys(options).some(k => !Object.hasOwn(optionKeys, k))) throw new Error("invalid_configuration");
   const { directory, instances, communication, grants } = options;
   mkdirSync(directory, { mode: 0o700, recursive: true });
   const stat = lstatSync(directory);
@@ -49,9 +52,6 @@ export async function startProduct(options: Options, emit: (event: object) => vo
   }
   const scope = sessionSet(options.sessions);
   const replySessions = sessionSet(options.replySessions);
-  const profile = mcpProfile(directory);
-  const mcpName = profile.name;
-  const exchange = createExchange(options.exchangePair, grants, mcpName, communication?.rules);
   const store = new ProductStore(join(directory, "product.sqlite3"), options.owner === undefined ? undefined : text.parse(options.owner));
   const owner = store.owner, token = randomUUID(), active = new Set<string>();
   const permitted = (id: string) => !scope || scope.has(id);
@@ -72,10 +72,9 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       communication: { ...communication, clients: [
         ...communication?.clients ?? [], { address: owner, token, readOwnSent: true },
       ] },
-      tools: { grants, mcpName, authorize: request => allowAgentAction(owner, active, request) && exchange.authorize(request) },
+      tools: { grants, authorize: request => allowAgentAction(owner, active, request) },
     });
     cleanup.push(() => app.close());
-    profile.initialize?.();
     const profiles = scope ? [] : Object.keys(instances).map(instance_id =>
       ({ instance_id, agent: app.describe(instance_id).agent }));
     const stars = store.stars();
@@ -185,7 +184,6 @@ export async function startProduct(options: Options, emit: (event: object) => vo
           return describe(id);
         }
         case "send": return chat.send(resolve(op.target), op.request_id, op.content);
-        case "exchange": return exchange.run(app, op, { active, visible, changed });
         case "turn": {
           const t = store.turn(op.request_id);
           if (!t || !known.has(t.peer)) throw new Error("not_found");

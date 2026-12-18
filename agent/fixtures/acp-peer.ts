@@ -49,8 +49,8 @@ for await (const line of lines) {
     chunk("private", sessionId, "agent_thought_chunk");
     if (mode === "mcp" && text.startsWith("approve")) {
       if (text === "approve-known") send({ method: "session/update", params: { sessionId, update: {
-        sessionUpdate: "tool_call", toolCallId: "ref", title: "hubdek: send_message",
-        rawInput: { server: "hubdek", tool: "send_message", arguments: { to: "B" } },
+        sessionUpdate: "tool_call", toolCallId: "ref", title: "hubdek: send",
+        rawInput: { server: "hubdek", tool: "send", arguments: { to: "B" } },
       } } });
       send({ id: "permission", method: "session/request_permission", params: { sessionId,
         toolCall: { toolCallId: "ref", kind: "execute", status: "pending" },

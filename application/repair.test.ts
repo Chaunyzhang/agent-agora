@@ -13,7 +13,7 @@ import { serve } from "./api.ts";
 const peer = join(import.meta.dirname, "../agent/fixtures/acp-peer.ts");
 const local = { adapter: "acp" as const, agent: "test", command: process.execPath, args: [peer, "application"] };
 function temp(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "ag-fix-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-fix-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -49,7 +49,7 @@ test("连接失败的原因进入观察日志，不泄漏命令及参数", async
     Object.entries(expected).map(([id, error]) => ["agent.connect_failed", id, error]));
 });
 
-test("旧发现工具保留状态，新发现不泄漏状态，显式授权后原凭证立即受限", async t => {
+test("发现不透露运行状态，原凭证按最新授权读取状态", async t => {
   const directory = temp(t);
   const app = await startApplication({ directory, instances: { local } });
   t.after(() => app.close());
@@ -59,17 +59,19 @@ test("旧发现工具保留状态，新发现不泄漏状态，显式授权后�
   }
   const client = await connectTools(app.contact("A"));
   t.after(() => client.close());
-  async function first(name: string) {
-    const r = await client.callTool({ name, arguments: {} });
-    return (r.structuredContent as { sessions: Record<string, unknown>[] }).sessions[0];
-  }
-  assert.equal((await first("list_sessions")).connected, false);
+  const discover = () => client.callTool({ name: "discover", arguments: {} });
+  const presence = () => client.callTool({ name: "call_tool", arguments: { name: "presence" } });
+  const grant = (enabled: string[]) => app.configureActions({ sessions: [{ session_id: "A", enabled }] });
+  assert.equal((await presence()).isError, true);
+  grant(["discover", "presence"]);
   await app.start("B");
-  const b = await first("list_sessions");
-  assert.deepEqual([b.connected, b.state, b.receiving], [true, "idle", true]);
-  assert.equal((await first("discover")).state, undefined);
-  app.configureActions({ sessions: [{ session_id: "A", enabled: ["discover"] }] });
-  assert.equal((await first("list_sessions")).state, undefined);
+  const b = await presence();
+  assert.equal(b.isError, undefined);
+  assert.match(JSON.stringify(b.structuredContent), /"state":"idle"/);
+  assert.doesNotMatch(JSON.stringify((await discover()).structuredContent), /"state"|"connected"|"receiving"/);
+  grant(["discover"]);
+  assert.equal((await presence()).isError, true);
+  assert.equal((await discover()).isError, undefined);
 });
 
 test("流式与普通 CLI 对失败及其重复请求均返回非零，连接空闲与失败分别呈现", async t => {

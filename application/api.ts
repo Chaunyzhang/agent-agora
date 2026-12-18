@@ -3,7 +3,7 @@ import { lstatSync, unlinkSync } from "node:fs";
 import { createServer, request, type ServerResponse } from "node:http";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
-import { brand, dataHome, mcpProfile, prefix, setting, type McpName } from "../naming.ts";
+import { brand, dataHome, prefix, setting, slug } from "../naming.ts";
 import { z } from "zod";
 import type { Hooks } from "../agent/contract.ts";
 import { nativeToolNames } from "../agent/adapters/claude-sdk.ts";
@@ -41,7 +41,7 @@ const command = z.discriminatedUnion("action", [
     preview_interval_ms: z.number().int().min(0).max(1000).optional() }),
 ]);
 
-function dispatch(app: Application, mcpName: McpName, op: z.infer<typeof command>, onEvent?: Hooks["onEvent"]) {
+function dispatch(app: Application, op: z.infer<typeof command>, onEvent?: Hooks["onEvent"]) {
   if (op.action === "list") return app.list();
   if (op.action === "gateway") return app.gateway();
   if (op.action === "describe") return app.describe(op.instance_id);
@@ -64,8 +64,8 @@ function dispatch(app: Application, mcpName: McpName, op: z.infer<typeof command
       approve: async ({ tool, input }) => {
         if (op.allow_native_tools?.some(name => name === tool)) return app.status(id).adapter === "claude-sdk";
         const call = input as { server?: string; tool?: string };
-        return op.allow_communication === true && call?.server === mcpName && typeof call.tool === "string" &&
-          tool === mcpName + ": " + call.tool && app.toolNames(id).includes(call.tool);
+        return op.allow_communication === true && call?.server === slug && typeof call.tool === "string" &&
+          tool === slug + ": " + call.tool && app.toolNames(id).includes(call.tool);
       },
     });
   }
@@ -110,9 +110,7 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
   // Reject custom path conflicts before restoring any auto-started sessions.
   const custom = options.socketPath !== undefined;
   const previous = custom ? await staleSocket(path) : undefined;
-  const profile = mcpProfile(options.directory);
-  const mcpName = options.tools?.mcpName ?? profile.name;
-  const app = await startApplication({ ...options, tools: { ...options.tools, mcpName } });
+  const app = await startApplication(options);
   const watchers = new Set<ServerResponse>();
   let stopping = false;
   const server = createServer(async (req, res) => {
@@ -157,7 +155,7 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
           res.write(line);
         };
         const preview = previews(write, op.preview_interval_ms);
-        const result = await Promise.resolve(dispatch(app, mcpName, op, event => {
+        const result = await Promise.resolve(dispatch(app, op, event => {
           if (op.include_activity && event.type === "activity") {
             preview.flush();
             write(event);
@@ -165,7 +163,7 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
         })).finally(preview.flush);
         endStream(res, result);
       } else {
-        const result = await dispatch(app, mcpName, op);
+        const result = await dispatch(app, op);
         res.end(JSON.stringify(result));
       }
     } catch (error) {
@@ -177,7 +175,6 @@ export async function serve(options: Parameters<typeof startApplication>[0] & { 
     }
   });
   try {
-    if (mcpName === profile.name) profile.initialize?.();
     // Only the exclusive DB owner may remove the exact socket we probed.
     const stale = custom ? previous : await staleSocket(path);
     if (stale) {

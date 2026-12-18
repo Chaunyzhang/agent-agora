@@ -17,7 +17,7 @@ import { SessionStore } from "../agent/session-store.ts";
 import { serve } from "./api.ts";
 
 const local = { timeout: 25_000 };
-const temp = () => mkdtempSync(join(tmpdir(), "ag-rel-"));
+const temp = () => mkdtempSync(join(tmpdir(), "hubdek-rel-"));
 
 // Control just the remote peer. Use real TCP sockets, application membership and disk stores.
 async function member(t: TestContext, verifyClient?: VerifyClientCallbackAsync) {

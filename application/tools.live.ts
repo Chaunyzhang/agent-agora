@@ -19,7 +19,7 @@ import { serve } from "./api.ts";
 test("Codex discovers Claude, Claude looks up one action and replies to the real message", {
   timeout: 200_000,
 }, async t => {
-  const directory = mkdtempSync(join(tmpdir(), "ag-tools-live-"));
+  const directory = mkdtempSync(join(tmpdir(), "hubdek-tools-live-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const cwd = join(directory, "empty");
   mkdirSync(cwd);
@@ -118,7 +118,7 @@ test("Codex discovers Claude, Claude looks up one action and replies to the real
 });
 
 test("Claude SDK reports the context occupied by 3, 4 and 200 registered actions", { timeout: 180_000 }, async t => {
-  const directory = mkdtempSync(join(tmpdir(), "ag-context-"));
+  const directory = mkdtempSync(join(tmpdir(), "hubdek-context-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const cwd = join(directory, "empty");
   mkdirSync(cwd);

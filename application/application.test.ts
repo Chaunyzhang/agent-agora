@@ -24,7 +24,7 @@ const local = { timeout: 20_000 };
 const profile = { adapter: "acp" as const, agent: "peer", command: process.execPath, args: [peer, "application"] };
 const instances = { local: profile };
 function temp(t: TestContext) {
-  const directory = mkdtempSync(join(tmpdir(), "ag-test-"));
+  const directory = mkdtempSync(join(tmpdir(), "hubdek-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -424,7 +424,7 @@ test("禁止重复授权、重复规则以及独立地址冒用已有会话", lo
   finally { await restored.close(); }
 });
 
-test("同一运行目录可替换通信规则，去掉配置后旧接口和原消息保持可用", local, async t => {
+test("同一运行目录可替换通信规则，移除配置后仍可读取原消息", local, async t => {
   const directory = temp(t);
   let app = await startApplication({ directory, instances });
   try {

@@ -19,7 +19,7 @@ const profile = { adapter: "acp", agent: "peer", command: process.execPath,
   args: [join(import.meta.dirname, "../agent/fixtures/acp-peer.ts"), "application"] };
 
 function temp(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "ag-tx-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-tx-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -127,7 +127,7 @@ test("游标异步落盘按序等待，写失败不公布进度，关闭等待�
   } finally { await chat.close(); await gw.close(); }
 });
 
-test("独立客户端边收边查、跨会话拒查、取消截断、旧请求兼容及重启后查回执", local, async t => {
+test("独立客户端边收边查、跨会话拒查、取消截断、非流式请求及重启后查回执", local, async t => {
   const dir = temp(t);
   const ids = { session_id: "A", run_id: "turn" };
   let host = await launchHost(dir, { p: profile });

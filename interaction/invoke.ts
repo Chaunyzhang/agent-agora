@@ -34,8 +34,8 @@ export function createInteraction<Extra extends Action = never>(app: Communicati
 
     // Known actions keep their result types. A dynamic name still needs runtime validation.
     function invoke<K extends Entry["id"]>(id: K, input?: unknown): Promise<ResultOf<Extract<Entry, { id: K }>>>;
-    function invoke(id: string, input?: unknown, expectedTarget?: string): Promise<unknown>;
-    async function invoke(id: string, input: unknown = {}, expectedTarget?: string) {
+    function invoke(id: string, input?: unknown): Promise<unknown>;
+    async function invoke(id: string, input: unknown = {}) {
       const action = catalog.get(id);
       const start = performance.now();
       let target: string | undefined, status: ActionEvent["status"] = "rejected";
@@ -43,7 +43,6 @@ export function createInteraction<Extra extends Action = never>(app: Communicati
         check(id);
         const operation = await action.prepare({ app, session_id }, input);
         target = operation.target;
-        if (expectedTarget !== undefined && target !== expectedTarget) throw new Error("invalid_request");
         if (authorize && await authorize({ session_id, action: id, target }) !== true) throw new Error("action_denied");
         // An asynchronous lookup or authorization can overlap revocation or a rejoin.
         check(id);

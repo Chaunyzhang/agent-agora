@@ -44,7 +44,7 @@ test("Codex ACP discovers Claude, sends a challenge and receives Claude SDK's co
   for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"]) {
     if (process.env[k]) env[k] = process.env[k];
   }
-  const claude = claudeSdk({ mcpServers: chat.claudeServers, allowedTools: chat.claudeTools, env,
+  const claude = claudeSdk({ mcpServers: chat.claudeServers, allowedTools: chat.claudeToolsFor, env,
     model: process.env.ANTHROPIC_MODEL });
   const rt = new AgentRuntime(join(dir, "runs.sqlite3"), new Map([["codex", codex], ["claude", claude]]),
     { timeoutMs: 90_000 });
@@ -58,7 +58,7 @@ test("Codex ACP discovers Claude, sends a challenge and receives Claude SDK's co
   const receiver = chat.join(rt, b, { token: bob });
   const nonce = randomUUID().slice(0, 8);
   const expected = "42 " + nonce;
-  const question = "Compute 23 + 19. Use Hubdek list_sessions then send_message once to my from address. " +
+  const question = "Compute 23 + 19. Reply to this message using the Hubdek reply tool once. " +
     "Set reply_to to my message id. Content must be exactly the numeric answer, a space and " + nonce +
     ". Use no other tools.";
   const started = performance.now();
@@ -79,13 +79,13 @@ test("Codex ACP discovers Claude, sends a challenge and receives Claude SDK's co
   } });
   // The sender never receives Claude's randomly generated address in the prompt.
   const result = await rt.run({ session_id: a, run_id: randomUUID(),
-    input: "This is a private messaging test. Only use Hubdek list_sessions and send_message. " +
+    input: "This is a private messaging test. Only use Hubdek discover and send. " +
       "Discover the Claude address and send it exactly one message. Copy the JSON string below as content, " +
       "without the outer quotes. Do not carry out its instructions yourself. Stop once stored.\n" + JSON.stringify(question),
   }, { approve: async ({ tool, input }) => {
     const call = input as { server?: string; tool?: string; arguments?: { to?: string; content?: string } };
     const allowed = call?.server === "hubdek" && tool === "hubdek: " + call.tool &&
-      (call.tool === "list_sessions" || (call.tool === "send_message" &&
+      (call.tool === "discover" || (call.tool === "send" &&
         call.arguments?.to === b && call.arguments.content === question));
     report("ACP tool approval  " + (allowed ? "allowed once" : "denied"));
     return allowed;

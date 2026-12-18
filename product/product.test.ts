@@ -1,5 +1,6 @@
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -315,7 +316,7 @@ test("独立后台进程经公开接口创建和收发，客户端退出不影�
   const { directory } = temp(t);
   async function launch() {
     const child = spawn(process.execPath, [join(import.meta.dirname, "server.ts")], {
-      cwd: directory, env: childEnvironment({ AGORA_HOME: directory, AGORA_INSTANCES: JSON.stringify(instances) }),
+      cwd: directory, env: childEnvironment({ HUBDEK_HOME: directory, HUBDEK_INSTANCES: JSON.stringify(instances) }),
       stdio: ["ignore", "pipe", "inherit"],
     });
     const exited = once(child, "exit");
@@ -471,4 +472,18 @@ test("回复发件连接丢失存储确认，只按原编号核对，用户仍�
   assert.equal(messages[1].id, result.reply_id);
   await close();
   assert.deepEqual(audit(opts), ["completed"]);
+});
+
+test("未声明的配置和命令必须拒绝，不能静默采用默认授权", async t => {
+  const options = temp(t);
+  const extra = { ...options, unknownPolicy: ["A", "B"] };
+  await assert.rejects(serveProduct(extra), /invalid_configuration/);
+  await assert.rejects(promisify(execFile)(process.execPath, [join(import.meta.dirname, "server.ts")],
+    { env: { HUBDEK_HOME: options.directory, PRODUCT_UNKNOWN_POLICY: "[]" }, timeout: 5000 }), /invalid_configuration/);
+  const close = await serveProduct(options);
+  try {
+    const { call } = productClient(options.directory);
+    await assert.rejects(call({ action: "unknown", from: "A", to: "B", request_id: "x", content: "x" }), /invalid_request/);
+    assert.deepEqual((await call({ action: "recent" })).conversations, []);
+  } finally { await close(); }
 });

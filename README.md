@@ -11,17 +11,15 @@
 | `allow-list.ts` | 解析允许列表，按凭证给出身份与操作权限 |
 | `observation.ts` | 按连接汇总流式发布，隔离观察回调的异常并限制积压 |
 | `runtime-log.ts` | 可拔掉的运行日志插件 |
-| `naming.ts` | 品牌名、新旧环境变量、应用数据目录与 MCP 名称选择 |
+| `naming.ts` | 品牌、配置前缀、数据目录与 MCP 名称 |
 
-## 从 agent-agora 升级到 Hubdek
+## 名称与数据
 
-关闭旧后台，保留原工作目录和实例配置。需要备份时，在进程退出后复制整个私有数据目录，保留 0700 权限、工作区、隐藏文件和收件游标。恢复时使用原绝对路径，已保存的会话会使用该路径及 Agent 原生会话引用。
+应用名称为 `Hubdek`，MCP 服务名为 `hubdek`。项目配置使用 `HUBDEK_*`，产品策略使用 `PRODUCT_*`。地址和令牌必须成对提供。程序不会搜索其他命名空间。
 
-- 新安装默认使用启动目录下的 `.hubdek/`。已有 `.agora/` 时继续原地使用。两者同时存在会报告 `ambiguous_home`，需指定 `HUBDEK_HOME`。后台和客户端应使用同一绝对路径。
-- 新配置使用 `HUBDEK_*`。同名的旧 `AGORA_*` 配置仍可用，值冲突时报告 `conflicting_configuration`。MCP 地址和令牌必须来自同一组变量。原有 `PRODUCT_*` 设置不变。
-- 应用和产品后台按数据目录选定一个 MCP 名称。`.agora` 沿用 `agora`，`.hubdek` 使用 `hubdek`。新建的自定义目录包含空标记 `.hubdek-mcp`，已有运行库且缺少标记的自定义目录沿用旧名。每个目录只挂载一套工具，旧提示词和授权名称保持一致。
-- 嵌入程序直接调用 `startApplication` 时可传入 `tools.mcpName`。使用旧目录时先调用 `mcpProfile(directory)`，将返回的 `name` 用于工具配置，成功启动后调用 `profile.initialize?.()`。独立网关继续使用原来的数据库文件名。
-- 新日志文件以 `hubdek-` 开头。旧日志保留原名，读取历史日志时应兼容两种前缀。
+后台及桌面默认共用项目根目录下的 `.hubdek/`。自定义目录请将双方的 `HUBDEK_HOME` 设为同一个绝对路径。运行目录为私有目录，权限为 0700。独立网关的数据库路径由 `HUBDEK_DB` 指定。
+
+迁移前停止写入，完整备份数据库、工作区、收件游标、启动配置和外部会话引用。先在副本中核对数据结构、绝对路径、原生会话与工具授权，再切换数据目录。运行库缺少必要字段时会报 `unsupported_schema`。请离线迁移并复核，不要删除数据库或让空目录代替已有数据。
 
 ## 启动和验证
 
@@ -40,7 +38,7 @@
 
 连接身份决定发件地址。允许列表中的 `read` 授权指定收件地址的历史与实时内容，`write` 授权向目标发送正式消息和临时内容，`readSent` 单独授权读取指定发件地址的全部已发消息，默认关闭。嵌入时可以通过 `startGateway` 的 `authenticate` 回调分别判断四种通道权限和发件历史权限。
 
-嵌入程序可以直接从 `gateway-server.ts` 导入 `startGateway`，自行提供鉴权函数，无需默认允许列表、启动入口和文件日志插件。原有的 `gateway.ts` 导入方式仍然可用。
+嵌入程序可以直接从 `gateway-server.ts` 导入 `startGateway`，自行提供鉴权函数，无需默认允许列表、启动入口和文件日志插件。
 
 ## 消息约定
 
@@ -147,16 +145,17 @@ try {
 
 嵌入宿主调用 `app.configureActions(grants)` 后，MCP 服务端立即按新授权检查后续请求。Claude SDK 在连接时读取工具名清单。若新授权增加了工具入口（例如首次出现 `search_tools` 和 `call_tool`），请等对应会话空闲后调用 `stop` 和 `start` 重新连接。撤权无需等待重连。
 
-通信由外层程序按需挂载。只运行 `npm start` 仍然只会启动网关。应用接线与真实测试见 `application/tools.live.ts`。下文是独立使用通信模块的兼容接法，见 `agent/roundtrip.ts`。
+通信由外层程序按需挂载。只运行 `npm start` 仍然只会启动网关。应用接线与真实测试见 `application/tools.live.ts`。下文介绍独立使用通信模块的方式，见 `agent/roundtrip.ts`。
 
-1. 用 `await startCommunication(gateway.url)` 创建一个本机通信服务 `chat`。给 ACP 的可选 `mcpServers` 传 `chat.acpServers`，给 Claude SDK 传 `chat.claudeServers` 和 `allowedTools: chat.claudeTools`。这两个函数按会话提供原生配置，也可以自行组合其他 MCP 服务。配置在新建和重新连接时读取，常驻连接变更配置需要空闲时先 `release`。省略第三个参数保留原工具清单。要使用动作目录，可传 `startCommunication(gateway.url, addresses, { actions, grants })` 并将 `chat.claudeToolsFor` 传给 `allowedTools`。ACP 需要对方声明 HTTP MCP 能力，工具审批仍由调用方逐次授权。
+1. 用 `await startCommunication(gateway.url)` 创建一个本机通信服务 `chat`。给 ACP 的可选 `mcpServers` 传 `chat.acpServers`，给 Claude SDK 传 `chat.claudeServers` 和 `allowedTools: chat.claudeToolsFor`。这两个函数按会话提供原生配置，也可以自行组合其他 MCP 服务。配置在新建和重新连接时读取，常驻连接变更配置需要空闲时先 `release`。可通过第三个参数 `{ actions, grants }` 提供扩展动作及授权。ACP 需要对方声明 HTTP MCP 能力，工具审批仍由调用方逐次授权。
 2. 先用 `runtime.open` 登记会话，再在连接前用 `chat.join(runtime, session_id, { token, title, targets })` 加入。会话直连仍以内部会话 ID 为地址。网关凭证须对应此地址并允许读取自身。可选的标题用于区分同品牌会话，`targets` 限制发送范围，省略 `discover` 时沿用它限制发现范围。默认面向本服务内其他已加入的地址。网关仍按自己的权限检查每次写入。
 3. 每个会话获得独立的临时 MCP 凭证，只在本机使用。只向受信的本机调用者提供返回对象的 `mcp.url` 和 `mcp.token`。网关令牌留在宿主。执行 `await member.leave()` 使本次加入的 MCP 凭证失效。退出时依次关闭通信服务、运行管理和网关。
 
 | 操作 | 约定 |
 | --- | --- |
-| `list_sessions` 或 `member.list()` | 显示自身地址及其他会话的地址、品牌、可选标题、进程连接状态、运行状态和是否在收件。显式配置工具或自定义授权后，兼容入口 `list_sessions` 只返回发现信息。可见的独立地址在同页的可选 `addresses` 数组中，不能当作会话启动。两类合计每页最多 50 条，下一页将 `next` 作为 `offset` 传入。加入列表只存在于宿主内存，重启后由宿主重新加入。 |
-| `send_message` 或 `await member.send({ to, content })` | 按完整地址发送。可传 `reply_to` 引用原消息。可指定唯一 `request_id`，同一发件会话同号同文复用原记录，换内容报冲突。未指定时自动生成。结果 `stored` 只确认网关已落盘。对方已加入但暂未收件时可稍后补收。若结果为 `unconfirmed`，补交须沿用原请求号和内容。 |
+| `discover` | 只返回可见地址、品牌和标题。独立地址在 `addresses` 中。每页最多 50 条，用 `next` 作为下一页 `offset`。宿主的 `member.list()` 还含运行状态。会话查询状态需要单独授予 `presence`。 |
+| `send` | 提交 `to`、`content` 及可选的 `request_id`。只按目标地址投递。`stored` 表示网关已落盘。结果为 `unconfirmed` 时沿用原请求号和内容核对，同号异文会报冲突。 |
+| `reply` | 提交 `reply_to`、`content` 及可选的 `request_id`。由收到的原信确定目标，不能另填收件人。 |
 | `await member.listen({ cursorFile, onMessage })` | 订阅正式消息。回调按序收到 `(letter, run)`，`letter.replay` 标记建立订阅前的历史。流式片段不会进入回调。只有外层显式调用 `await run(hooks)` 才交给对应会话，输入为包含消息编号、发件人、正文和回复关系的 JSON。普通模型输出不会自动发回，模型可以显式调用发送工具。 |
 
 每个收件程序为每个地址单独指定游标文件。回调正常返回即确认消费，先检查执行状态，处理未完成时抛错，接收器会停在上一个成功位置。未提供文件时只保留内存进度，新订阅从头补收。同条消息交给同一运行库时使用固定执行号，重复调用返回先前状态。保留 `listen` 的返回值，用 `await inbox.done` 获取停止原因，断线后由宿主用同一文件重新订阅。用 `await inbox.close()` 主动停止。外层自行决定对历史消息、忙碌或不确定执行如何处理。
@@ -164,8 +163,8 @@ try {
 命令行使用同一组 MCP 工具。将本会话的临时地址及令牌分别放入 `HUBDEK_MCP_URL`、`HUBDEK_MCP_TOKEN`，输出为 JSON，失败退出码为 1。
 
 ```sh
-node agent/contact.ts list_sessions
-node agent/contact.ts send_message '{"to":"B","content":"你好","request_id":"greeting-1"}'
+node agent/contact.ts discover
+node agent/contact.ts send '{"to":"B","content":"你好","request_id":"greeting-1"}'
 ```
 
 `npm test` 使用本机模型测试服务。另行运行 `npm run test:live` 会实际调用模型，可能产生费用。需要已授权的 Claude Code 和 Codex，以及可执行的 `@agentclientprotocol/codex-acp`。可用 `CODEX_ACP` 指定桥接程序路径，`CODEX_PATH` 指定 Codex CLI。测试使用临时空目录、随机地址与校验码，要求双方通过工具发送，校验回复关系后重开网关回读。缺授权或未收到正式消息都会报错。使用系统代理时给适配器的子进程环境设置 `NO_PROXY` 和 `no_proxy`，让 `127.0.0.1,localhost` 直连。

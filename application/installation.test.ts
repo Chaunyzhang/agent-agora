@@ -17,7 +17,7 @@ const instances = {
   optional: { adapter: "claude-sdk" as const },
 };
 function temp(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "ag-dx-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-dx-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -49,7 +49,7 @@ test("CLI 离线帮助与私有短套接字，长中文数据目录、占用冲�
   const root = temp(t);
   const directory = join(root, "很长的目录".repeat(10));
   const socketPath = join(root, "s");
-  const env = { AGORA_HOME: directory, AGORA_SOCKET: socketPath };
+  const env = { HUBDEK_HOME: directory, HUBDEK_SOCKET: socketPath };
   const cli = (action: string) => promisify(execFile)(process.execPath, [command, action], { env });
   assert.match((await cli("--help")).stdout, /confirm_stopped/);
   assert.ok(!existsSync(directory));

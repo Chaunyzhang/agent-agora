@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
 import { launchHost } from "../application/daemon-fixture.ts";
-import { SendError } from "../agent/mcp.ts";
+import { SendError } from "../agent/packet.ts";
 import { defineAction, type CommunicationAPI } from "./catalog.ts";
 import { createInteraction } from "./invoke.ts";
 
@@ -145,7 +145,7 @@ test("未确认的发送保留原请求号和原错误，只调用一次", async
 });
 
 test("独立进程通过公开接口验证发现、主动发送、受限回复与权限切换", { timeout: 25_000 }, async t => {
-  const dir = mkdtempSync(join(tmpdir(), "ag-actions-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-actions-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const host = await launchHost(dir, {
     local: { adapter: "acp", agent: "peer", command: process.execPath,

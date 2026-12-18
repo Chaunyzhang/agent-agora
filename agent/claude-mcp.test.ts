@@ -40,7 +40,7 @@ test("Claude SDK 真实进程使用本机模型，按会话挂载 MCP，恢复�
     ["two", { from: "two", read: ["two"], write: ["one"] }],
   ])) });
   const chat = await startCommunication(gateway.url);
-  const [list, send] = chat.claudeTools;
+  const list = "mcp__hubdek__discover", send = "mcp__hubdek__send";
   const seen: string[][] = [], results: string[] = [];
   const api = createServer(async (req, res) => {
     let text = "";
@@ -66,7 +66,7 @@ test("Claude SDK 真实进程使用本机模型，按会话挂载 MCP，恢复�
   let allow = true;
   const instance = claudeSdk({
     model: "claude-sonnet-4-6", mcpServers: chat.claudeServers,
-    allowedTools: s => allow || s.session_id === "two" ? chat.claudeTools : [list],
+    allowedTools: s => allow || s.session_id === "two" ? chat.claudeToolsFor(s) : [list],
     env: {
       HOME: dir, TMPDIR: dir, XDG_CONFIG_HOME: dir, XDG_DATA_HOME: dir, CLAUDE_CONFIG_DIR: dir,
       ANTHROPIC_API_KEY: "example-test-only", ANTHROPIC_BASE_URL: "http://127.0.0.1:" + address.port,
@@ -107,7 +107,7 @@ test("Claude SDK 真实进程使用本机模型，按会话挂载 MCP，恢复�
 });
 
 test("Claude SDK 真实工具逐轮审批。无授权、拒绝和回调异常均不能读取文件", { timeout: 30_000 }, async t => {
-  const dir = mkdtempSync(join(tmpdir(), "ag-native-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-native-"));
   const cwd = join(dir, "empty");
   mkdirSync(cwd);
   const path = join(cwd, "sample.txt");

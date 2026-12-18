@@ -3,11 +3,11 @@ import type { Hooks, Session } from "./contract.ts";
 import { connectGateway } from "./gateway-client.ts";
 import { subscribe, type Letter } from "./inbox.ts";
 import { outgoing, SendError, type Messages } from "./packet.ts";
-import { aliases, menu, reservedTools, startTools, type Peer } from "./mcp.ts";
+import { menu, reservedTools, startTools, type Peer } from "./mcp.ts";
 import { createInteraction, directActions, type Options } from "../interaction/invoke.ts";
 import type { Configuration } from "../interaction/settings.ts";
 import type { AgentRuntime } from "./runtime.ts";
-import { slug, type McpName } from "../naming.ts";
+import { slug } from "../naming.ts";
 
 type Member = {
   token: string; title?: string; targets?: readonly string[]; discover?: readonly string[];
@@ -32,7 +32,7 @@ function key(kind: string, address: string, id: string) {
   return kind + ":" + createHash("sha256").update(JSON.stringify([address, id])).digest("hex");
 }
 
-export type ToolOptions = Omit<Options, "defaults"> & { grants?: Configuration; mcpName?: McpName };
+export type ToolOptions = Omit<Options, "defaults"> & { grants?: Configuration };
 
 // Membership is opt-in. The runtime owns session facts, the gateway owns all messages.
 export async function startCommunication(url: string, addresses: ReadonlySet<string> = new Set(),
@@ -55,15 +55,10 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
     read: (id, message) => get(id).peer.read(message),
     send: (id, packet) => get(id).peer.send(packet),
   }, { ...options, defaults: directActions.map(d => d.id) });
-  let defaultScope = options?.grants === undefined && !options?.authorize;
-  function configureActions(grants: Configuration) {
-    control.configure(grants);
-    defaultScope = false;
-  }
+  const configureActions = control.configure;
   if (options?.grants !== undefined) configureActions(options.grants);
-  const name = options?.mcpName ?? slug;
-  const claudeTool = (tool: string) => `mcp__${name}__${tool}`;
-  const mcp = await startTools(token => keys.get(token), name);
+  const claudeTool = (tool: string) => `mcp__${slug}__${tool}`;
+  const mcp = await startTools(token => keys.get(token));
   let closed = false;
 
   function join(runtime: AgentRuntime, address: string, { token, title, targets, discover, getTitle }: Member) {
@@ -171,8 +166,7 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
       await Promise.all([receiving, retiring, channel?.drain()]);
     }
     const bound = control.bind(address, active);
-    keys.set(ticket, { ...tools, read, bound, legacy: options === undefined,
-      presence: offset => defaultScope ? tools.list(offset) : undefined });
+    keys.set(ticket, { ...tools, read, bound });
     members.set(address, {
       key: ticket, stop: leave,
       describe() {
@@ -193,13 +187,12 @@ export async function startCommunication(url: string, addresses: ReadonlySet<str
     claudeToolsFor: (s: Session) => toolNames(s.session_id).map(claudeTool),
     has: (id: string) => members.has(id),
     acpServers: (session: Session) => [{
-      name, type: "http" as const, url: mcp.url,
+      name: slug, type: "http" as const, url: mcp.url,
       headers: [{ name: "Authorization", value: authorization(session) }],
     }],
     claudeServers: (session: Session) => ({
-      [name]: { type: "http" as const, url: mcp.url, alwaysLoad: true, headers: { Authorization: authorization(session) } },
+      [slug]: { type: "http" as const, url: mcp.url, alwaysLoad: true, headers: { Authorization: authorization(session) } },
     }),
-    claudeTools: aliases.map(claudeTool),
     async close() {
       if (closed) return;
       closed = true;

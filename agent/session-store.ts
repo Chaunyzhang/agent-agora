@@ -30,18 +30,12 @@ export class SessionStore {
         CREATE TABLE IF NOT EXISTS runs (
           run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions,
           input_hash TEXT NOT NULL, status TEXT NOT NULL, error_code TEXT,
-          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT, released_at TEXT
+          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT, released_at TEXT,
+          release_ref TEXT
         ) STRICT;
       `);
-      // Legacy unknown and interrupted runs have no proof of termination. Keep them occupied.
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='released_at'").get()) {
-        db.exec(`ALTER TABLE runs ADD COLUMN released_at TEXT;
-          UPDATE runs SET released_at=COALESCE(finished_at, CURRENT_TIMESTAMP)
-          WHERE status IN ('completed','cancelled','failed')`);
-      }
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='release_ref'").get()) {
-        db.exec("ALTER TABLE runs ADD COLUMN release_ref TEXT");
-      }
+      const columns = db.prepare("SELECT name FROM pragma_table_info('runs')").all().map(c => c.name);
+      if (!["released_at", "release_ref"].every(c => columns.includes(c))) throw new Error("unsupported_schema");
       db.exec(`
         CREATE INDEX IF NOT EXISTS runs_by_session ON runs(session_id);
         CREATE UNIQUE INDEX IF NOT EXISTS occupied_session ON runs(session_id) WHERE released_at IS NULL;

@@ -243,26 +243,21 @@ test("断线和停止证明分开，清理失败或仅关闭连接均不能解�
   }
 });
 
-test("旧运行库原地升级，只释放有终态的记录，历史未知和进程中断仍受保护", async t => {
+test("运行库缺失必要字段时拒绝恢复，不改写执行状态", async t => {
   const path = workspace(t);
   const drivers = instances(async () => ({ status: "completed" }));
-  const first = new AgentRuntime(path, drivers);
-  const states = ["completed", "cancelled", "failed", "unknown", "running"];
-  for (const id of states) first.open(id, "one", tmpdir());
-  await first.close();
-  const old = new DatabaseSync(path);
-  try {
-    old.exec("DROP INDEX occupied_session; ALTER TABLE runs DROP COLUMN released_at");
-    for (const id of states) old.prepare("INSERT INTO runs(run_id,session_id,input_hash,status) VALUES (?,?,'hash',?)").run(id, id, id);
-  } finally { old.close(); }
   const rt = new AgentRuntime(path, drivers);
+  rt.open("s", "one", tmpdir());
+  await rt.close();
+  const db = new DatabaseSync(path);
   try {
-    for (const id of states) {
-      const held = id === "unknown" || id === "running";
-      assert.equal(rt.inspect(id)?.released_at === null, held);
-      const task = rt.run({ ...request, run_id: "new-" + id, session_id: id });
-      if (held) await assert.rejects(task, /session_uncertain/);
-      else assert.equal((await task).status, "completed");
-    }
-  } finally { await rt.close(); }
+    db.exec("ALTER TABLE runs DROP COLUMN release_ref");
+    db.exec("INSERT INTO runs(run_id,session_id,input_hash,status) VALUES ('r','s','hash','running')");
+  } finally { db.close(); }
+  assert.throws(() => new AgentRuntime(path, drivers), /unsupported_schema/);
+  const check = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.equal(check.prepare("SELECT status FROM runs").get()?.status, "running");
+    assert.throws(() => check.prepare("SELECT release_ref FROM runs"), /no such column/);
+  } finally { check.close(); }
 });

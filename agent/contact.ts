@@ -19,7 +19,7 @@ export async function connectTools({ url, token }: { url: string; token: string 
 }
 
 const fields = z.record(z.string(), z.unknown());
-const submission = z.enum(["send", "reply", "send_message"]);
+const submission = z.enum(["send", "reply"]);
 const batch = z.strictObject({
   batch_id: text,
   items: z.array(z.strictObject({ action: submission, input: fields })).min(1),
@@ -109,7 +109,7 @@ async function main(): Promise<Response> {
   const client = await connectTools(mcpAccess());
   try {
     if (name === "batch") return await runBatch(client, input);
-    if (submission.safeParse(name).success || name === "list_sessions" || name === "call_tool" || name === "search_tools") {
+    if (submission.safeParse(name).success || name === "call_tool" || name === "search_tools") {
       return await invoke(client, name, input);
     }
     const menu = await client.listTools().catch(() => undefined);

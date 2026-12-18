@@ -16,7 +16,7 @@ const agent = setting("RECOVERY_AGENT");
 test("real " + agent + " timeout, cancel, crash, durable deduplication and native resume", {
   timeout: 420_000, skip: agent !== "codex" && agent !== "claude",
 }, async t => {
-  const dir = mkdtempSync(join(tmpdir(), "ag-recover-"));
+  const dir = mkdtempSync(join(tmpdir(), "hubdek-recover-"));
   const cwd = join(dir, "empty");
   mkdirSync(cwd);
   const driver = agent === "claude" ? claudeSdk() : acp({

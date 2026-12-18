@@ -5,21 +5,18 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@model
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { directActions, type createInteraction } from "../interaction/invoke.ts";
-import { slug, type McpName } from "../naming.ts";
+import { slug } from "../naming.ts";
 import type { Definition } from "../interaction/catalog.ts";
-import { listing, outgoing, receipt, SendError, text, type Messages } from "./packet.ts";
+import { SendError, text } from "./packet.ts";
 
-export { outgoing, SendError, type Messages as Tools } from "./packet.ts";
-
-export const aliases = ["list_sessions", "send_message"] as const;
 const base = new Set<string>(directActions.map(d => d.id));
 const search = z.strictObject({
   query: z.string().trim().min(1).max(500), offset: z.number().int().nonnegative().optional(),
 });
 const call = z.strictObject({ name: text, arguments: z.record(z.string(), z.unknown()).optional() });
-export const reservedTools: ReadonlySet<string> = new Set([...aliases, "search_tools", "call_tool", "help", "--help", "batch"]);
+export const reservedTools: ReadonlySet<string> = new Set(["search_tools", "call_tool", "help", "--help", "batch"]);
 type Bound = ReturnType<ReturnType<typeof createInteraction>["bind"]>;
-export type Peer = { bound: Bound; legacy: boolean; presence(offset?: number): ReturnType<Messages["list"]> | undefined };
+export type Peer = { bound: Bound };
 
 function schema(type: z.ZodType) {
   const { $schema, ...shape } = z.toJSONSchema(type, { target: "draft-7", io: "input" });
@@ -31,10 +28,6 @@ function tool(name: string, description: string, input: z.ZodType, output?: z.Zo
 }
 
 const direct = directActions.map(d => tool(d.id, d.description, d.input, d.output));
-const legacy = [
-  tool(aliases[0], directActions[0].description, directActions[0].input, listing),
-  tool(aliases[1], "Send to an exact address. Use reply_to only with the original sender.", outgoing, receipt),
-];
 const extra = [
   tool("search_tools", "Find more enabled tools by name or purpose. Use next as offset. Exact names give details.", search),
   tool("call_tool", "Call an enabled action by name with its arguments object.", call),
@@ -42,8 +35,6 @@ const extra = [
 
 export function menu(peer: Peer) {
   const enabled = new Set(peer.bound.list().map(d => d.id));
-  if (peer.legacy) return legacy.filter(d => d.name === aliases[0] ? enabled.has("discover") :
-    enabled.has("send") || enabled.has("reply"));
   const tools = direct.filter(d => enabled.has(d.name));
   return enabled.size > tools.length ? [...tools, ...extra] : tools;
 }
@@ -94,22 +85,12 @@ async function dispatch(peer: Peer, name: string, args: Record<string, unknown>)
     const value = await bound.invoke(request.name, request.arguments);
     return { result: value };
   }
-  if (name === aliases[0]) {
-    const page = await bound.invoke("discover", args);
-    // Old callers expect presence, but an explicit discovery-only grant cannot reveal it.
-    return peer.presence(args.offset as number | undefined) ?? page;
-  }
-  if (name === aliases[1]) {
-    const { to, reply_to, ...rest } = outgoing.parse(args);
-    return reply_to === undefined ? bound.invoke("send", { to, ...rest })
-      : bound.invoke("reply", { reply_to, ...rest }, to);
-  }
   if (!base.has(name)) throw new Error("unknown_action");
   return bound.invoke(name, args);
 }
 
-function serverFor(peer: Peer, name: McpName) {
-  const server = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} } });
+function serverFor(peer: Peer) {
+  const server = new Server({ name: slug, version: "1.0.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: menu(peer) }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     try {
@@ -124,7 +105,7 @@ function serverFor(peer: Peer, name: McpName) {
 }
 
 // Each POST has its own protocol state. The bearer grants access to one session's tools only.
-export async function startTools(resolve: (token: string) => Peer | undefined, name: McpName = slug) {
+export async function startTools(resolve: (token: string) => Peer | undefined) {
   const http = createServer(async (req, res) => {
     if (req.headers.origin || req.headers.host !== host) return res.writeHead(403).end();
     if (req.url !== "/mcp") return res.writeHead(404).end();
@@ -132,7 +113,7 @@ export async function startTools(resolve: (token: string) => Peer | undefined, n
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     const peer = token && resolve(token);
     if (!peer) return res.writeHead(401).end();
-    const server = serverFor(peer, name);
+    const server = serverFor(peer);
     res.once("close", () => { void server.close(); });
     try {
       const transport = new StreamableHTTPServerTransport({

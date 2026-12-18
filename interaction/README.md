@@ -33,7 +33,7 @@ await b.invoke("reply", { reply_to: first.id, content: "收到" });
 `startApplication({ directory, instances, tools: { actions, grants, authorize, observe } })` 负责装配。命令行启动后台时可用 `HUBDEK_ACTIONS` 传入与上面 `configure` 相同结构的 JSON。未提供授权配置时，已加入通信的会话默认延续发现、发送和回复的能力。传入配置后，未列出的会话和动作均关闭。可用 `app.configureActions(grants)` 整体替换，旧凭证发起的新请求也会重新检查。工具清单是否在原连接里刷新由外部 Agent 决定。
 
 - 直接提供 `discover`、`send`、`reply` 中该会话获准使用的项。加入至少一个扩展动作后，额外提供 `search_tools` 和 `call_tool` 两个固定入口。没有启用的扩展不会出现在搜索结果里。
-- 常驻应用提供可选扩展 `presence`，显式授权后通过 `call_tool` 调用。分页与可见范围沿用发现接口，额外报告连接、执行和收件状态，隐藏执行详情及模型清单。默认不开启。只授予 `discover` 时，兼容的 `list_sessions` 也不提供这些状态。
+- 常驻应用提供可选扩展 `presence`，显式授权后通过 `call_tool` 调用。分页与可见范围沿用发现接口，额外报告连接、执行和收件状态，隐藏执行详情及模型清单。默认不开启。只授予 `discover` 时不会提供这些状态。
 - 扩展用 `defineAction` 声明稳定的 `id`、`name`、`description`、`category`、Zod 的 `input` 和 `output`，以及 `prepare`。输入使用严格对象，输出使用可序列化结构。扩展需由受信的宿主注册，并在会话配置中明确启用。动作获得的参数来自 `input` 校验，输出不符合声明则返回 `invalid_result`，不会自动重做。
 - 搜索支持中英文关键词和精确 ID。每次最多返回 10 项，MCP 结果预算为 8000 个 UTF-8 字节。用 `next` 作为下一次的 `offset`。单个定义超限时只提供带 `abbreviated` 标志的摘要，不截断 JSON。整个目录保存在进程内，不会自动写入提示词。
 - 执行扩展时传入 `{"name":"动作编号","arguments":{}}`。通用入口按真实动作及目标检查权限，禁止递归调用工具入口。Skill 可以引用动作编号，不参与授权。
@@ -57,7 +57,7 @@ node agent/contact.ts batch '{"batch_id":"demo-01","items":[{"action":"send","in
 ### 断线与批量恢复
 
 - CLI 发信前分配 `request_id`。调用后连接丢失时返回 `unconfirmed` 和原编号。需要跨进程崩溃恢复的单次调用应自己预存编号。原生 MCP 调用者需要在发送前自行指定并保留编号，不能依赖已丢失的回执。
-- 一次批次只连接一次，依次执行 `send`、`reply` 或兼容命令 `send_message`，每项再次检查权限。输入的 `batch_id` 对同一发件方必须唯一。每项可指定请求编号，省略时从批次编号及从零开始的绝对位置生成。重复编号在执行前拒绝。
+- 一次批次只连接一次，依次执行 `send` 或 `reply`，每项再次检查权限。输入的 `batch_id` 对同一发件方必须唯一。每项可指定请求编号，省略时从批次编号及从零开始的绝对位置生成。重复编号在执行前拒绝。
 - 默认返回成功数和逐项失败详情。传 `details: true` 可同时获取成功回执。明确拒绝的项目会列入 `failures`，其后项目继续执行。遇到 `gateway_unavailable`、`unavailable` 或 `unconfirmed` 时立即停止，`resume_from` 指向当前失败项的绝对下标，可以为 0。保留原输入，恢复时在原批次根对象中加入 `start`，值为原 `resume_from`，不能删去前面的项目或调整顺序。
 - 调用程序负责保存输入和进度。进程崩溃而没有回执时，可按原编号、原内容从头补交。已经写入的消息会复用原记录。批次不跨消息回滚，也不自动重试。
 
@@ -65,6 +65,6 @@ node agent/contact.ts batch '{"batch_id":"demo-01","items":[{"action":"send","in
 
 配置隔离仅覆盖本入口的操作权限。共用同一地址的不同范围仍共用该地址的收件记录。回复验证保证引用关系与方向正确，同一封真实来信可以多次回复。回复次数、时限和正文语义由后续规则决定。
 
-兼容名称 `list_sessions` 仍检查发现权限。旧命令 `send_message` 根据是否提供 `reply_to` 转为发送或回复。回复目标和真实原信不符时拒绝。管理套接字、宿主内部的成员方法和网关凭证属于受信程序，不提供给受限会话。若外部 Agent 具有与宿主相同的系统权限，需由其运行环境限制对管理目录的直接访问。
+`reply` 只向真实原信的发件人回复。管理套接字、宿主内部的成员方法和网关凭证属于受信程序，不提供给受限会话。若外部 Agent 具有与宿主相同的系统权限，需由其运行环境限制对管理目录的直接访问。
 
 在项目根目录运行 `node --test --test-reporter=spec interaction/*.test.ts` 可单独验证。跨进程测试通过本机管理套接字访问独立后台，使用本地 ACP 测试程序，无需模型账号。

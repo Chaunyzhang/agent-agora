@@ -64,11 +64,14 @@ test("官方 MCP 客户端发现工具，绑定发件方，拒绝伪造、越权
   const { a, b, entries } = await setup(t);
   const client = await connectTools(a.mcp);
   t.after(() => client.close());
-  assert.deepEqual((await client.listTools()).tools.map(x => x.name), ["list_sessions", "send_message"]);
-  const list = await client.callTool({ name: "list_sessions", arguments: {} });
-  assert.deepEqual(list.structuredContent, JSON.parse(JSON.stringify(a.list())));
+  assert.deepEqual((await client.listTools()).tools.map(x => x.name), ["discover", "send", "reply"]);
+  const list = await client.callTool({ name: "discover", arguments: {} });
+  assert.deepEqual(list.structuredContent, {
+    self: "A", next: null,
+    sessions: a.list().sessions.map(({ address, agent, title }) => ({ address, agent, title })),
+  });
   const send = async (args: object) =>
-    CallToolResultSchema.parse(await client.callTool({ name: "send_message", arguments: { ...args } }));
+    CallToolResultSchema.parse(await client.callTool({ name: "send", arguments: { ...args } }));
   const input = { to: "B", content: "hello", request_id: "once" };
   assert.equal((await send({ ...input, from: "C" })).isError, true);
   const sent = await send(input);
@@ -187,7 +190,7 @@ test("批量发送遇到网关不可用立即停止，重启后从原位置按�
   const batch = (start: number) => promisify(execFile)(process.execPath, [
     join(import.meta.dirname, "contact.ts"), "batch",
     JSON.stringify({ batch_id: "gateway-down", items, start, details: true }),
-  ], { env: { AGORA_MCP_URL: a.mcp.url, AGORA_MCP_TOKEN: a.mcp.token } });
+  ], { env: { HUBDEK_MCP_URL: a.mcp.url, HUBDEK_MCP_TOKEN: a.mcp.token } });
   await gateway.close();
   async function interrupted(start: number) {
     const error = await batch(start).then(() => assert.fail("expected failed batch"),
@@ -236,7 +239,7 @@ test("ACP 创建和恢复均按会话传入工具，未协商 HTTP 时拒绝", l
   }
   for (const [input, expected] of [["approve-known", "once"], ["approve-unknown", "deny"]]) {
     const output = await rt.run({ session_id: "alpha", run_id: input, input }, {
-      approve: async req => req.tool === "hubdek: send_message" &&
+      approve: async req => req.tool === "hubdek: send" &&
         (req.input as { arguments: { to: string } }).arguments.to === "B",
     });
     assert.equal(output.type, "finished");
@@ -252,11 +255,11 @@ test("命令行发现和发送只写 JSON，失效凭证返回非零退出码", 
     process.execPath, [join(import.meta.dirname, "contact.ts"), name, JSON.stringify(args)],
     { env: { HUBDEK_MCP_URL: a.mcp.url, HUBDEK_MCP_TOKEN: token } },
   );
-  const sessions = JSON.parse((await call("list_sessions", {})).stdout);
+  const sessions = JSON.parse((await call("discover", {})).stdout);
   assert.equal(sessions.self, "A");
-  const sent = JSON.parse((await call("send_message", { to: "B", content: "msg" })).stdout);
+  const sent = JSON.parse((await call("send", { to: "B", content: "msg" })).stdout);
   assert.equal(sent.status, "stored");
-  await assert.rejects(call("list_sessions", {}, "wrong"), { code: 1 });
+  await assert.rejects(call("discover", {}, "wrong"), { code: 1 });
 });
 
 test("凭证错配拒绝写入，目标离开后旧凭证不能访问重新加入的会话", local, async t => {
@@ -270,7 +273,7 @@ test("凭证错配拒绝写入，目标离开后旧凭证不能访问重新加�
   await mismatch.leave();
   const replacement = chat.join(rt, "B", { token: "access-B" });
   assert.notEqual(replacement.mcp.token, b.mcp.token);
-  await assert.rejects(old.callTool({ name: "list_sessions", arguments: {} }));
+  await assert.rejects(old.callTool({ name: "discover", arguments: {} }));
   const got = Promise.withResolvers<Letter>();
   const inbox = await a.listen({ onMessage(letter) { got.resolve(letter); } });
   await replacement.send({ to: "A", content: "correct" });
@@ -286,12 +289,12 @@ test("MCP 发现独立地址并分页，不伪造会话或扩大已有目标限�
   t.after(() => client.close());
   const call = async (name: string, args: Record<string, unknown>) =>
     CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));
-  const first = await call("list_sessions", {});
+  const first = await call("discover", {});
   assert.deepEqual(first.structuredContent?.addresses, addresses.slice(0, 48));
   assert.equal(first.structuredContent?.next, 50);
-  const last = await call("list_sessions", { offset: 50 });
+  const last = await call("discover", { offset: 50 });
   assert.deepEqual(last.structuredContent, { self: "A", sessions: [], addresses: ["box-48"], next: null });
-  const sent = await call("send_message", { to: "box-48", content: "test" });
+  const sent = await call("send", { to: "box-48", content: "test" });
   assert.equal(sent.structuredContent?.status, "stored");
   assert.equal(c.list().addresses, undefined);
   await assert.rejects(c.send({ to: "box-48", content: "denied" }), /target_unavailable/);

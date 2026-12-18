@@ -113,6 +113,10 @@ export async function serveProduct(options: Parameters<typeof startProduct>[0]) 
 if (import.meta.main) {
   const env = process.env;
   try {
+    const supported = new Set(["PRODUCT_ADDRESS", "PRODUCT_SESSIONS", "PRODUCT_REPLY_SESSIONS"]);
+    if (Object.keys(env).some(key => key.startsWith("PRODUCT_") && !supported.has(key))) {
+      throw new Error("invalid_configuration");
+    }
     const grants = setting("ACTIONS");
     const budget = setting("RUN_TIMEOUT_MS");
     const close = await serveProduct({
@@ -120,7 +124,6 @@ if (import.meta.main) {
       owner: env.PRODUCT_ADDRESS,
       sessions: env.PRODUCT_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_SESSIONS),
       replySessions: env.PRODUCT_REPLY_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_REPLY_SESSIONS),
-      exchangePair: env.PRODUCT_EXCHANGE_PAIR === undefined ? undefined : JSON.parse(env.PRODUCT_EXCHANGE_PAIR),
       communication: JSON.parse(setting("COMMUNICATION") ?? "{}"),
       grants: grants === undefined ? undefined : JSON.parse(grants),
       runTimeoutMs: budget ? Number(budget) : undefined,

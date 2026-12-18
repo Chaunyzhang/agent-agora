@@ -13,8 +13,6 @@ function connect() {
     return productClient(desktopHome());
   } catch (error) {
     const hint = {
-      ambiguous_home: "检测到 .hubdek 和 .agora 两个目录。请用 HUBDEK_HOME 指定后台正在使用的目录。",
-      conflicting_configuration: "HUBDEK_HOME 与 AGORA_HOME 不一致。请只设置一个，或让两者取值相同。",
       invalid_home: "数据目录不能为空。请指定 HUBDEK_HOME 或取消空的目录配置。",
     }[error.message];
     if (!hint) throw error;

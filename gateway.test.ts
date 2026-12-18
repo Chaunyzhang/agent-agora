@@ -345,7 +345,7 @@ test("独立网关进程阻止绕写，强制退出后重启，游标补收且�
   });
   async function boot() {
     const child = spawn(process.execPath, [join(import.meta.dirname, "gateway.ts")], {
-      env: { AGORA_DB: database, AGORA_ACCESS: JSON.stringify(entries) },
+      env: { HUBDEK_DB: database, HUBDEK_ACCESS: JSON.stringify(entries) },
     });
     children.add(child);
     const [info] = await once(child.stdout, "data");
