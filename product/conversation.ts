@@ -64,11 +64,28 @@ export function conversations(reader: Reader, owner: string, known: ReadonlyMap<
     return { ...identity, messages: messages.reverse(), next_cursor: null };
   }
 
+  async function byId(id: string, to?: string) {
+    const page = await reader.request({ type: "read", to, id, limit: 1 });
+    const [letter] = page.messages;
+    if (page.type !== "history" || letter?.id !== id || (to !== undefined && letter.to !== to)) {
+      throw new Error("history_mismatch");
+    }
+    return letter;
+  }
+
+  // An address may give the reader transport access to a message with a hidden peer.
+  async function reference(id: string) {
+    const { from, to, reply_to, seq, created_at, content } = await byId(id);
+    if ((from !== owner && !known.has(from)) || (to !== owner && !known.has(to))) return;
+    return { id, from, to, reply_to, seq, created_at,
+      fingerprint: from === owner ? key("input", to, content) : undefined };
+  }
+
   async function received(to: string, id: string, seq: number) {
     if (!known.has(to)) return;
     try {
-      const [letter] = (await reader.request({ type: "read", to, id, limit: 1 })).messages;
-      if (letter?.id !== id || letter.to !== to || letter.seq !== seq) throw new Error("history_mismatch");
+      const letter = await byId(id, to);
+      if (letter.seq !== seq) throw new Error("history_mismatch");
       if (!known.has(letter.from)) return;
       for (const side of new Set([letter.from, to])) {
         const message = project(side, letter);
@@ -77,5 +94,5 @@ export function conversations(reader: Reader, owner: string, known: ReadonlyMap<
     } catch { emit({ type: "session_reset" }); }
   }
 
-  return { history, received };
+  return { history, received, reference };
 }

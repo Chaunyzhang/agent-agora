@@ -71,6 +71,12 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
   const session = (person: typeof host) => call({ action:"history", view:"session", target:person.target });
   let after: string | undefined;
   const observed = new Set<string>();
+  type Run = { run_id: string; session_id: string; status: string };
+  type Attempt = { id: string; parent_id: string | null; message_id: string; reply_to: string | null;
+    from: string; to: string; received: true | null; delivery: string; relay: string; run: Run };
+  const checked: Array<{ request: { request_id: string; content: string }; turn: {message_id: string; reply_id: string};
+    activity: { root_run: Run; attempts: Attempt[] } }> = [];
+  const query = (request_id: string) => ({ action:"request_activity", view:"session", request_id });
   async function chat(who:typeof host,content:string) {
     const request = { action: "send", target:who.target, request_id:randomUUID(), content };
     for await (const e of events({ view:"session", after, signal:AbortSignal.timeout(180_000) })) {
@@ -86,6 +92,13 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
       if (e.type === "peer_message") observed.add(e.message.conversation_id + "/" + e.message.id);
       if (e.type !== "turn" || e.turn.request_id !== request.request_id) continue;
       if (e.turn.error || e.turn.status === "replied") {
+        const turn = await call({action:"turn", request_id:request.request_id});
+        const activity = await call(query(request.request_id));
+        assert.equal(activity.state,"closed");
+        assert.equal(activity.root_run.session_id,who.id);
+        assert.deepEqual(await call(request),turn);
+        assert.deepEqual(await call(query(request.request_id)),activity);
+        checked.push({ request, turn, activity });
         const { messages } = await call({ action:"history", target:who.target });
         const output = messages.find((m:any)=>m.id === e.turn.reply_id)?.content ?? "";
         t.diagnostic(JSON.stringify({ title:who.title, status:e.turn.status,error:e.turn.error,length:output.length }));
@@ -110,6 +123,12 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
   try {
     assert.equal(String((await restarted.ready)[0]).trim(),'{"status":"ready"}');
     const fresh = productClient(directory);
+    for (const {request,turn,activity} of checked) {
+      assert.deepEqual(await fresh.call(query(request.request_id)),activity);
+      assert.deepEqual(await fresh.call(request),turn);
+      await assert.rejects(fresh.call({...request,content:request.content + "?"}),/id_conflict/);
+      assert.deepEqual(await fresh.call(query(request.request_id)),activity);
+    }
     for await (const event of fresh.events({view:"session",after,signal:AbortSignal.timeout(5000)})) {
       assert.equal(event.type,"reset");
       break;
@@ -122,14 +141,54 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
     }
     assert.deepEqual(await fresh.call({action:"recent"}),recent);
   } finally { await restarted.stop(); }
+  const restricted = launch(directory, instances, {...config, PRODUCT_SESSIONS:JSON.stringify([host.id])});
+  try {
+    assert.equal(String((await restricted.ready)[0]).trim(),'{"status":"ready"}');
+    const client = productClient(directory);
+    for (const {request,activity} of checked) {
+      const read = client.call(query(request.request_id));
+      if (activity.root_run.session_id === host.id) {
+        assert.deepEqual(await read,{request_id:request.request_id,state:"closed",root_run:activity.root_run,attempts:[]});
+      } else await assert.rejects(read,/not_found/);
+    }
+  } finally { await restricted.stop(); }
   const db = new DatabaseSync(join(directory,"messages.sqlite3"),{readOnly:true});
   const letters = db.prepare('SELECT id,seq,"from","to",reply_to,content FROM messages ORDER BY seq').all();
   db.close();
   const runDb = new DatabaseSync(join(directory,"runtime.sqlite3"),{readOnly:true});
-  const runs = runDb.prepare("SELECT session_id,status FROM runs ORDER BY rowid").all();
+  const runs = runDb.prepare("SELECT run_id,session_id,status FROM runs ORDER BY rowid").all();
   runDb.close();
   const name = (id:unknown) => team.find(x=>x.id===id)?.title;
   const peers = letters.filter(l=>name(l.from)&&name(l.to));
+  const attributed = new Set<string>(), linked = new Set<string>();
+  function verify(run:Run, expected:unknown) {
+    assert.equal(run.session_id,expected);
+    assert.equal(run.status,"completed");
+    assert.equal(attributed.has(run.run_id),false);
+    assert.ok(runs.some(row=>row.run_id === run.run_id && row.session_id === expected && row.status === run.status));
+    attributed.add(run.run_id);
+  }
+  for (const {turn,activity} of checked) {
+    const root = letters.find(m=>m.id===turn.message_id)!;
+    const answer = letters.find(m=>m.id===turn.reply_id)!;
+    assert.deepEqual([answer.reply_to,answer.from,answer.to],[root.id,root.to,root.from]);
+    verify(activity.root_run,root.to);
+    const children = new Map<string,Run>();
+    for (const a of activity.attempts) {
+      const message = peers.find(m=>m.id===a.message_id)!;
+      const source = a.parent_id === null ? activity.root_run : children.get(a.parent_id)!;
+      assert.deepEqual([a.delivery,a.received,a.relay],["stored",true,"scheduled"]);
+      assert.deepEqual([a.from,a.to,a.reply_to,source.session_id],[message.from,message.to,message.reply_to,message.from]);
+      verify(a.run,message.to);
+      linked.add(a.message_id);
+      children.set(a.id,a.run);
+    }
+  }
+  assert.equal(checked.length,5);
+  assert.equal(attributed.size,runs.length);
+  assert.equal(linked.size,peers.length);
+  t.diagnostic(JSON.stringify({ activity:checked.map(c=>c.activity.attempts.length), matchedRuns:attributed.size,
+    matchedPeerMessages:linked.size, repeated:checked.length * 2, conflicts:checked.length, restrictedView:true }));
   for (const [i, person] of team.entries()) {
     const rows = letters.filter(l=>l.from===person.id || l.to===person.id);
     const actual = full[i].messages;

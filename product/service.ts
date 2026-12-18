@@ -6,6 +6,8 @@ import { startApplication, type Application } from "../application/host.ts";
 import type { Configuration } from "../interaction/settings.ts";
 import { createChat, ids, receipt, directChatPolicy, allowAgentAction } from "./chat.ts";
 import { collaboration } from "./collaboration.ts";
+import { openActivity } from "./activity.ts";
+import { requestActivity } from "./activity-query.ts";
 import { SessionScheduler } from "./session-scheduler.ts";
 import { openChannel, openMail, type Mail } from "./mail.ts";
 import { conversations } from "./conversation.ts";
@@ -35,6 +37,7 @@ const commands = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("confirm_stopped"), session_id, run_id: text,
     verified_stopped: z.literal(true), evidence: text }),
   z.strictObject({ action: z.literal("turn"), request_id }),
+  z.strictObject({ action: z.literal("request_activity"), request_id, view: z.literal("session") }),
   z.strictObject({ action: z.literal("star"), contact_id, starred: z.boolean() }),
   z.strictObject({ action: z.literal("workspaces"), instance_id: text }),
   z.strictObject({ action: z.literal("create"), instance_id: text, title: text.trim().min(1).max(256),
@@ -84,7 +87,11 @@ export async function startProduct(options: Options, emit: (event: object) => vo
   if (publisher !== "agent" && publisher !== "host") throw new Error("invalid_publisher");
   const autonomous = publisher === "agent";
   const mode = peerTurns ? "collaboration" : "direct";
-  const peers = collaboration(peerTurns, autonomous);
+  let activity: ReturnType<typeof openActivity>;
+  const peers = collaboration(peerTurns, autonomous, (messageId, runId) => {
+    const turn = store.forMessage(messageId);
+    if (turn?.run_id === runId) return activity.start(turn);
+  });
   // ACP may run tools without asking the host. The operator verifies the external sandbox.
   if ((peerTurns || autonomous) && options.acpIsolationVerified !== true &&
       Object.values(instances).some(instance => instance.adapter === "acp")) {
@@ -94,7 +101,7 @@ export async function startProduct(options: Options, emit: (event: object) => vo
     options.owner === undefined ? undefined : text.parse(options.owner), "startup");
   const owner = store.owner, token = randomUUID();
   const permitted = (id: string) => !scope || scope.has(id);
-  const cleanup: Array<() => unknown> = [() => store.close()];
+  const cleanup: Array<() => unknown> = [() => store.close(), () => activity?.close()];
   let closing = false;
   async function close() {
     if (closing) return;
@@ -131,6 +138,7 @@ export async function startProduct(options: Options, emit: (event: object) => vo
     });
     cleanup.push(() => host.close());
     store.commitStartup();
+    activity = openActivity(directory, owner);
     const workspaces = directoryOptions.attach(host);
     await workspaces.checkRestored(permitted);
     toolsReady = id => !workspaces.blocked(id);
@@ -282,9 +290,14 @@ export async function startProduct(options: Options, emit: (event: object) => vo
             registered_tools: joined ? app.toolNames(id) : [], can_read_workspace: !!policy.workspace(id),
             control_enabled: !!options.allowControl, recovery_enabled: !!options.verifyStop };
         }
+        case "request_activity":
         case "turn": {
           const t = store.turn(op.request_id);
           if (!t || !known.has(t.peer)) throw new Error("not_found");
+          if (op.action === "request_activity") {
+            return requestActivity(t, activity.read(t), { owner, visible, reference: sessions.reference,
+              inspect: (peer, run) => app.inspect(peer, run) });
+          }
           return receipt(owner, t);
         }
         case "recent": case "history": {

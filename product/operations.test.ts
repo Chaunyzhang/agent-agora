@@ -984,3 +984,512 @@ test("自主通信 · 只撤掉 send 仍能回旧信，撤掉目标授权同时�
   await p.close();
   assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, 5);
 });
+
+test("请求活动 · 后台代答按原请求关联两次通信和三次执行，重复查询、重启和重复提交均不触发新执行", async t => {
+  const p = setup(t);
+  const options = { acpIsolationVerified: true, peerTurns: 4 };
+  await p.open(options);
+  const a = await p.create("Editor"), b = await p.create("Reviewer");
+  const request_id = "activity-roundtrip";
+  const send = { action: "send", target: a.target, request_id, content: "ask Reviewer" };
+  const read = () => p.call({ action: "request_activity", request_id, view: "session" });
+  await p.finish(request_id, send);
+  const turn = await p.call({ action: "turn", request_id });
+  const { messages } = await p.call({ action: "history", target: a.target, view: "session" });
+  assert.equal(messages.length, 4);
+  const [input, question, answer, output] = messages;
+  assert.deepEqual([turn.status, turn.message_id, turn.reply_id, output.reply_to],
+    ["replied", input.id, output.id, input.id]);
+  assert.deepEqual([question.reply_to, answer.reply_to], [null, question.id]);
+
+  const activity = await read();
+  assert.deepEqual([activity.request_id, activity.state, activity.attempts.length], [request_id, "closed", 2]);
+  const [first, second] = activity.attempts;
+  for (const item of activity.attempts) assert.ok(typeof item.id === "string" && item.id.length);
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual([first.parent_id, second.parent_id], [null, first.id]);
+  for (const [item, letter, action] of [[first, question, "send"], [second, answer, "reply"]]) {
+    assert.deepEqual([item.action, item.from, item.to, item.message_id, item.reply_to],
+      [action, letter.peer.from, letter.peer.to, letter.id, letter.reply_to]);
+    assert.deepEqual([item.delivery, item.received, item.relay, item.reason], ["stored", true, "scheduled", null]);
+  }
+
+  for (let i = 1; i < 10; ++i) assert.deepEqual(await read(), activity);
+  await p.open(options);
+  assert.deepEqual(await read(), activity);
+  assert.deepEqual(await p.call(send), turn);
+  assert.deepEqual(await read(), activity);
+  await p.close();
+  assert.deepEqual(p.rows("messages", "SELECT id FROM messages ORDER BY seq").map(r => r.id),
+    [input.id, question.id, answer.id, output.id]);
+  const runs = p.rows("runtime", "SELECT run_id, session_id, status FROM runs ORDER BY rowid");
+  assert.deepEqual(runs.map(r => r.session_id), [a.session_id, b.session_id, a.session_id]);
+  assert.deepEqual(runs.map(r => r.status), ["completed", "completed", "completed"]);
+  assert.deepEqual([activity.root_run, first.run, second.run].map(r => [r.run_id, r.session_id, r.status]),
+    runs.map(r => [r.run_id, r.session_id, r.status]));
+});
+
+function readActivity(p: ReturnType<typeof setup>, request_id: string) {
+  return p.call({ action: "request_activity", request_id, view: "session" });
+}
+
+test("请求活动 · 同向同文和反向请求各自关联原执行，撤销发送权限后保留历史，隐藏会话后不展示关联", async t => {
+  const p = setup(t);
+  await p.open({ acpIsolationVerified: true, peerTurns: 2 });
+  const a = await p.create("Blue"), b = await p.create("Green"), c = await p.create("Red");
+  const request_id = "first";
+  await p.ask(a.target, request_id, "ask Green");
+  const original = await readActivity(p, request_id);
+  await p.ask(a.target, "again", "ask Green");
+  await p.ask(b.target, "reverse", "ask Blue");
+  await p.ask(c.target, "other", "ask Blue");
+  const timeline = await p.call({ action: "history", target: a.target, view: "session" });
+  const peers = timeline.messages.filter((m: { peer?: unknown }) => m.peer);
+  assert.equal(peers.length, 8);
+  const ids = new Set<string>();
+  for (const [index, id] of [request_id, "again", "reverse", "other"].entries()) {
+    const { attempts, root_run } = await readActivity(p, id);
+    assert.deepEqual(attempts.map((x: { message_id: string | null }) => x.message_id),
+      peers.slice(index * 2, index * 2 + 2).map((m: { id: string }) => m.id));
+    for (const run of [root_run, attempts[0].run, attempts[1].run]) ids.add(run.run_id);
+  }
+  assert.equal(ids.size, 12);
+  assert.deepEqual(await readActivity(p, request_id), original);
+  await assert.rejects(p.call({ action: "request_activity", request_id }), /invalid_request/);
+  await assert.rejects(p.call({ action: "request_activity", request_id, view: "personal" }), /invalid_request/);
+  await assert.rejects(readActivity(p, "no-such-request"), /not_found/);
+
+  await p.open({ communication: { rules: [] } });
+  assert.deepEqual(await readActivity(p, request_id), original);
+  const retained = await readActivity(p, "other");
+  await p.open({ sessions: [a.session_id, c.session_id] });
+  assert.deepEqual(await readActivity(p, request_id),
+    { request_id, state: "closed", root_run: original.root_run, attempts: [] });
+  assert.deepEqual(await readActivity(p, "other"), retained);
+  await assert.rejects(readActivity(p, "reverse"), /not_found/);
+  await assert.rejects(readActivity(p, "no-such-request"), /not_found/);
+  await p.open();
+  assert.deepEqual(await readActivity(p, request_id), original);
+  await p.close();
+  assert.deepEqual(new Set(p.rows("runtime", "SELECT run_id FROM runs").map(r => r.run_id)), ids);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 16);
+});
+
+test("请求活动 · 活动库损坏不影响协作，使用空库时不从历史推断或重放活动", async t => {
+  const p = setup(t);
+  const path = join(p.directory, "activity.sqlite3");
+  const marker = "not an activity database";
+  writeFileSync(path, marker);
+  const options = { acpIsolationVerified: true, peerTurns: 2 };
+  await p.open(options);
+  const a = await p.create("Writer");
+  await p.create("Reader");
+  const request_id = "no-ledger";
+  const send = { action: "send", request_id, target: a.target, content: "ask Reader" };
+  const turn = await p.finish(request_id, send);
+  assert.equal(turn.status, "replied");
+  const history = () => p.call({ action: "history", target: a.target, view: "session" });
+  const before = await history();
+  assert.equal(before.messages.length, 4);
+  const failed = await readActivity(p, request_id);
+  assert.deepEqual([failed.state, failed.attempts], ["unavailable", []]);
+  await p.close();
+  assert.equal(readFileSync(path, "utf8"), marker);
+  const { rename } = await import("node:fs/promises");
+  await rename(path, path + ".damaged");
+  await p.open(options);
+  const old = await readActivity(p, request_id);
+  assert.deepEqual([old.state, old.attempts], ["untracked", []]);
+  assert.deepEqual(await p.call(send), turn);
+  assert.deepEqual(await history(), before);
+  await p.close();
+  assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, 3);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 4);
+});
+
+test("请求活动 · 不同用户请求复用工具发送编号时，后续请求不关联此前的收件、执行或回复", async t => {
+  const p = setup(t);
+  const sender = driver("fixtures/peer-acp.ts", "repeat-send");
+  const options = { ...autonomous, owner: "me", peerTurns: 2, instances: { ...instances, sender } };
+  await p.open(options);
+  const a = await p.create("Author", "sender"), b = await p.create("Reader");
+  const one = await post(p, a.target, "forward Reader", "one");
+  assert.equal(one.status, "replied");
+  const original = await readActivity(p, "one");
+  const again = await post(p, a.target, "forward Reader", "two");
+  assert.equal(again.reply_id, null);
+  const { messages } = await p.call({ action: "history", target: b.target, view: "session" });
+  const peers = messages.filter((m: { peer?: unknown }) => m.peer);
+  assert.equal(peers.length, 2);
+  assert.equal(peers[1].reply_to, peers[0].id);
+  const notices = (await p.call({ action: "history", target: b.target })).messages;
+  assert.deepEqual(notices.map((m: { content: string }) => m.content), ["greeting"]);
+  const { messages: personal } = await p.call({ action: "history", target: a.target });
+  assert.deepEqual(personal.map((m: { id: string }) => m.id), [one.message_id, one.reply_id, again.message_id]);
+  assert.equal(personal[1].reply_to, one.message_id);
+  assert.equal(original.attempts.length, 4);
+  const [sent, greeting, reply, published] = original.attempts;
+  assert.deepEqual([sent.message_id, sent.received, reply.message_id], [peers[0].id, true, peers[1].id]);
+  assert.deepEqual([sent.run.session_id, reply.run.session_id, reply.parent_id, reply.reply_to],
+    [b.session_id, a.session_id, sent.id, sent.message_id]);
+  assert.deepEqual([greeting.action, greeting.from, greeting.parent_id, greeting.message_id, greeting.reply_to],
+    ["send", b.session_id, sent.id, notices[0].id, null]);
+  assert.deepEqual([published.action, published.from, published.parent_id, published.message_id, published.reply_to],
+    ["reply", a.session_id, reply.id, one.reply_id, one.message_id]);
+  for (const message of [greeting, published]) {
+    assert.deepEqual([message.to, message.delivery, message.received, message.relay, message.run],
+      ["me", "stored", null, "not_requested", null]);
+  }
+  const duplicate = await readActivity(p, "two");
+  assert.notEqual(duplicate.root_run.run_id, original.root_run.run_id);
+  assert.equal(duplicate.attempts.length, 1);
+  const [item] = duplicate.attempts;
+  assert.deepEqual([item.delivery, item.message_id, item.parent_id, item.received, item.run],
+    ["stored", sent.message_id, null, null, null]);
+  assert.notEqual(item.relay, "scheduled");
+  // 发起会话给用户的回复仍在个人历史中。隐藏中间会话后，相关的下游活动也应隐藏。
+  await p.open({ ...options, sessions: [a.session_id] });
+  assert.deepEqual(await readActivity(p, "one"),
+    { request_id: "one", state: original.state, root_run: original.root_run, attempts: [] });
+  assert.deepEqual((await p.call({ action: "history", target: a.target })).messages, personal);
+  await p.open(options);
+  assert.deepEqual(await readActivity(p, "one"), original);
+  assert.deepEqual(await readActivity(p, "two"), duplicate);
+  await p.close();
+  assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, 4);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 6);
+});
+
+for (const publisher of ["host", "agent"] as const) {
+  for (const reason of ["peer_busy", "peer_offline", "peer_turn_limit"] as const) {
+    test(`请求活动 · ${publisher} 在 ${reason} 时区分发送前拒绝与落盘后阻止接力`, async t => {
+      const p = setup(t);
+      const blocker = driver("fixtures/peer-acp.ts", "gated-cancel");
+      const limited = reason === "peer_turn_limit";
+      await p.open({ publisher, owner: "me", acpIsolationVerified: true, peerTurns: limited ? 1 : 2,
+        runTimeoutMs: 8000, instances: { ...instances, blocker } });
+      const a = await p.create("Source"), b = await p.create("Target", "blocker");
+      if (reason === "peer_offline") await p.call({ action: "stop", session_id: b.session_id });
+      if (reason === "peer_busy") {
+        await p.call({ action: "send", request_id: "occupied", target: b.target, content: "hold" });
+      }
+      const agent = publisher === "agent";
+      const request_id = "attempt";
+      try {
+        const turn = await post(p, a.target, agent ? "forward Target" : "ask Target", request_id);
+        assert.equal(agent ? turn.notice : turn.error, reason);
+        const { attempts } = await readActivity(p, request_id);
+        const { messages } = await p.call({ action: "history", target: b.target, view: "session" });
+        const peers = messages.filter((m: { peer?: unknown }) => m.peer);
+        assert.equal(peers.length, Number(limited) + Number(agent));
+        assert.equal(attempts.length, limited ? (agent ? 3 : 2) : 1);
+        if (limited) {
+          const [first] = attempts;
+          assert.deepEqual([first.message_id, first.received, first.relay, first.run.session_id],
+            [peers[0].id, true, "scheduled", b.session_id]);
+          if (agent) {
+            const [question, greeting, answer] = messages;
+            assert.equal(greeting.content, "greeting");
+            assert.equal(answer.reply_to, question.id);
+            const notice = attempts[1];
+            assert.deepEqual([notice.action, notice.parent_id, notice.from, notice.to, notice.message_id],
+              ["send", first.id, b.session_id, "me", greeting.id]);
+            assert.deepEqual([notice.delivery, notice.relay, notice.run], ["stored", "not_requested", null]);
+          }
+        }
+        const last = attempts.at(-1);
+        assert.deepEqual([last.from, last.to, last.action, last.parent_id],
+          limited ? [b.session_id, a.session_id, "reply", attempts[0].id] :
+            [a.session_id, b.session_id, "send", null]);
+        assert.deepEqual([last.delivery, last.message_id, last.received, last.relay, last.reason, last.run],
+          [agent ? "stored" : "rejected", agent ? peers.at(-1).id : null, null, "blocked", reason, null]);
+      } finally {
+        if (reason === "peer_busy") await p.call({ action: "cancel", request_id: "occupied" });
+      }
+      await p.close();
+      assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, reason === "peer_offline" ? 1 : 2);
+    });
+  }
+}
+
+test("请求活动 · 关闭接力不报额度耗尽，跨请求回复保留对原消息的引用并归入当前请求", async t => {
+  const p = setup(t);
+  await p.open({ ...autonomous, peerTurns: 0 });
+  const a = await p.create("Desk"), b = await p.create("Lab");
+  await post(p, a.target, "forward Lab", "send-once");
+  const history = async () => (await p.call({ action: "history", target: a.target, view: "session" }))
+    .messages.filter((m: { peer?: unknown }) => m.peer);
+  const [question] = await history();
+  const first = await readActivity(p, "send-once");
+  await post(p, b.target, "answer-old " + question.id, "later-reply");
+  const peers = await history();
+  assert.equal(peers.length, 2);
+  assert.equal(peers[1].reply_to, peers[0].id);
+  const second = await readActivity(p, "later-reply");
+  for (const [i, report] of [first, second].entries()) {
+    assert.equal(report.attempts.length, 1);
+    const [attempt] = report.attempts;
+    assert.deepEqual([attempt.action, attempt.parent_id, attempt.message_id, attempt.reply_to],
+      [i ? "reply" : "send", null, peers[i].id, peers[i].reply_to]);
+    assert.deepEqual([attempt.delivery, attempt.relay, attempt.reason, attempt.run],
+      ["stored", "not_requested", null, null]);
+  }
+  assert.deepEqual(await readActivity(p, "send-once"), first);
+  await p.close();
+  assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, 2);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 4);
+});
+
+test("请求活动 · 网关已保存但回执丢失，历史和补收不能替代确认或授权执行", async t => {
+  const p = setup(t);
+  const options = { ...autonomous, peerTurns: 2 };
+  await p.open(options);
+  const a = await p.create("Source"), b = await p.create("Target");
+  let dropped = 0;
+  const transmit = WebSocket.prototype.send;
+  t.mock.method(WebSocket.prototype, "send", function(this: WebSocket, ...args: Parameters<typeof transmit>) {
+    const frame = JSON.parse(String(args[0]));
+    if (frame.type === "stored" && frame.message.to === b.session_id && !dropped++) {
+      this.terminate();
+      return;
+    }
+    return Reflect.apply(transmit, this, args);
+  });
+  const request_id = "ack-lost";
+  const turn = await post(p, a.target, "forward Target", request_id);
+  assert.equal(dropped, 1);
+  assert.equal(turn.notice, "delivery_unconfirmed");
+  const { messages } = await p.call({ action: "history", target: b.target, view: "session" });
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].peer.from, a.session_id);
+  const activity = await readActivity(p, request_id);
+  assert.equal(activity.attempts.length, 1);
+  const [item] = activity.attempts;
+  assert.deepEqual([item.delivery, item.message_id, item.received, item.run], ["unconfirmed", null, null, null]);
+  await p.open(options);
+  await p.call({ action: "start", session_id: b.session_id });
+  assert.deepEqual(await readActivity(p, request_id), activity);
+  await p.close();
+  assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, 1);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 2);
+});
+
+test("请求活动 · 消息先于回执到达，待确认期间查询不能误报收件或重复接力", async t => {
+  const p = setup(t);
+  await p.open({ acpIsolationVerified: true, peerTurns: 2 });
+  const a = await p.create("Writer"), b = await p.create("Reader");
+  const transmit = WebSocket.prototype.send;
+  let release: (() => void) | undefined;
+  t.mock.method(WebSocket.prototype, "send", function(this: WebSocket, ...args: Parameters<typeof transmit>) {
+    const frame = JSON.parse(String(args[0]));
+    if (frame.type === "stored" && frame.message.to === b.session_id && !release) {
+      release = () => Reflect.apply(transmit, this, args);
+      return;
+    }
+    return Reflect.apply(transmit, this, args);
+  });
+  const request_id = "delayed";
+  const command = { action: "send", request_id, target: a.target, content: "ask Reader" };
+  let attemptId: string | undefined, letterId: string | undefined;
+  try {
+    for await (const e of p.events({ view: "session", signal: AbortSignal.timeout(8000) })) {
+      if (e.type === "ready") await p.call(command);
+      if (e.type !== "peer_message" || e.message.peer.direction !== "incoming") continue;
+      const pending = await readActivity(p, request_id);
+      assert.deepEqual([pending.state, pending.attempts.length], ["recording", 1]);
+      const [item] = pending.attempts;
+      assert.deepEqual([item.delivery, item.message_id, item.received, item.run], ["pending", null, null, null]);
+      attemptId = item.id;
+      letterId = e.message.id;
+      break;
+    }
+  } finally { release?.(); }
+  assert.ok(attemptId && letterId);
+  await p.finish(request_id, command);
+  const { attempts } = await readActivity(p, request_id);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual([attempts[0].id, attempts[0].message_id, attempts[0].received, attempts[1].parent_id],
+    [attemptId, letterId, true, attemptId]);
+  await p.close();
+  assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, 3);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 4);
+});
+
+test("请求活动 · 中断已开始的接力后提示记录不完整，保留原执行的未知状态且不重复执行", async t => {
+  const p = setup(t);
+  const peer = driver("fixtures/peer-acp.ts", "hold-relay");
+  const child = spawn(process.execPath, [join(import.meta.dirname, "server.ts")], {
+    cwd: p.directory, stdio: ["ignore", "pipe", "inherit"],
+    env: childEnvironment({ HUBDEK_HOME: p.directory, HUBDEK_INSTANCES: JSON.stringify({ peer }),
+      PRODUCT_ACP_ISOLATION_VERIFIED: "1", PRODUCT_PEER_TURNS: "2" }),
+  });
+  const done = once(child, "exit");
+  const request_id = "interrupted";
+  let command: object, messageId: string | undefined;
+  let witness: { session_id: string, run_id: string } | undefined;
+  try {
+    assert.equal(String((await Promise.race([once(child.stdout, "data"), done]))[0]).trim(), '{"status":"ready"}');
+    const a = await p.create("Writer"), b = await p.create("Reader");
+    command = { action: "send", request_id, target: a.target, content: "ask Reader" };
+    for await (const e of p.events({ signal: AbortSignal.timeout(10000) })) {
+      if (e.type === "ready") await p.call(command);
+      if (e.type !== "contact" || e.contact.session_id !== b.session_id || e.contact.state !== "running") continue;
+      const live = await readActivity(p, request_id);
+      const [sent] = live.attempts;
+      assert.deepEqual([live.state, sent.delivery, sent.received, sent.relay],
+        ["recording", "stored", true, "scheduled"]);
+      const { last_run } = await p.call({ action: "inspect", session_id: b.session_id });
+      assert.equal(last_run.status, "running");
+      witness = { session_id: b.session_id, run_id: last_run.run_id };
+      messageId = sent.message_id;
+      break;
+    }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await done;
+  }
+  assert.ok(messageId && witness);
+  await p.open({ instances: { peer }, acpIsolationVerified: true, peerTurns: 2 });
+  const recovered = await readActivity(p, request_id);
+  assert.deepEqual([recovered.state, recovered.root_run.status, recovered.attempts.length], ["partial", "unknown", 1]);
+  const [sent] = recovered.attempts;
+  assert.deepEqual([sent.message_id, sent.received, sent.relay], [messageId, true, "scheduled"]);
+  assert.equal((await p.call(command)).status, "unknown");
+  assert.deepEqual(await readActivity(p, request_id), recovered);
+  await p.close();
+  assert.deepEqual(p.rows("runtime", "SELECT status FROM runs").map(r => r.status), ["unknown", "unknown"]);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 2);
+  const childRun = p.rows("runtime", "SELECT run_id, session_id, status FROM runs ORDER BY rowid")[1];
+  assert.deepEqual([childRun.run_id, childRun.session_id, childRun.status], [witness.run_id, witness.session_id, "unknown"]);
+  assert.deepEqual([sent.run?.run_id, sent.run?.session_id, sent.run?.status],
+    [childRun.run_id, childRun.session_id, childRun.status]);
+});
+
+test("请求活动 · 仅保存时不执行，撤销发送工具权限后不虚构尝试，查询拒绝客户端指定的身份", async t => {
+  const p = setup(t);
+  const options = { ...autonomous, peerTurns: 2 };
+  await p.open(options);
+  const a = await p.create("Author"), b = await p.create("Lab");
+  const send = { action: "send", target: a.target, content: "forward Lab", request_id: "only" };
+  assert.equal((await p.call({ ...send, delivery_only: true })).status, "stored_only");
+  const stored = await readActivity(p, "only");
+  assert.deepEqual([stored.root_run, stored.attempts], [null, []]);
+  await p.open({ ...options, grants: { sessions: [{ session_id: a.session_id, enabled: ["discover", "reply"] }] } });
+  for (const { session_id } of [a, b]) await p.call({ action: "start", session_id });
+  const request_id = "revoked";
+  const turn = await post(p, a.target, send.content, request_id);
+  assert.deepEqual([turn.status, turn.reply_id], ["completed", null]);
+  const report = await readActivity(p, request_id);
+  assert.deepEqual([report.root_run.status, report.attempts], ["completed", []]);
+  assert.doesNotMatch(JSON.stringify(report), /forward Lab|input_hash|release_ref/);
+  const query = { action: "request_activity", request_id, view: "session" };
+  for (const extra of [{ owner: "someone-else" }, { session_id: b.session_id }, { run_id: report.root_run.run_id }]) {
+    await assert.rejects(p.call({ ...query, ...extra }), /invalid_request/);
+  }
+  assert.deepEqual((await p.call({ action: "history", target: b.target, view: "session" })).messages, []);
+  assert.deepEqual(await readActivity(p, "only"), stored);
+  assert.equal((await p.call(send)).status, "stored_only");
+  await p.close();
+  assert.deepEqual(p.rows("runtime", "SELECT run_id FROM runs").map(r => r.run_id), [report.root_run.run_id]);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 2);
+});
+
+async function pauseAfterGreeting(p: ReturnType<typeof setup>, request_id: string) {
+  const a = await p.create("Author"), b = await p.create("Reader");
+  const send = { action: "send", request_id, target: a.target, content: "forward Reader" };
+  const sent = (async () => {
+    for await (const change of watch(p.directory, { signal: AbortSignal.timeout(10000) })) {
+      if (change.filename === "resume.sent") return;
+    }
+    assert.fail("未收到独立通知的发送回执");
+  })();
+  await p.call(send);
+  await sent;
+  const { messages } = await p.call({ action: "history", target: b.target, view: "session" });
+  assert.deepEqual(messages.map((m: { content: string }) => m.content), ["question", "greeting"]);
+  const { last_run } = await p.call({ action: "inspect", session_id: b.session_id });
+  assert.equal(last_run.status, "running");
+  return { a, b, send, messages, run_id: last_run.run_id };
+}
+
+test("请求活动 · 接力会话已向用户发送通知，执行中和进程中断后均保留该动作及执行依据", async t => {
+  const p = setup(t);
+  const peer = { ...instances.peer, args: [instances.peer.args[0], "pause-after-greeting", join(p.directory, "resume")] };
+  const child = spawn(process.execPath, [join(import.meta.dirname, "server.ts")], {
+    cwd: p.directory, stdio: ["ignore", "pipe", "inherit"],
+    env: childEnvironment({ HUBDEK_HOME: p.directory, HUBDEK_INSTANCES: JSON.stringify({ peer }),
+      PRODUCT_ACP_ISOLATION_VERIFIED: "1", PRODUCT_PEER_TURNS: "2", PRODUCT_PUBLISHER: "agent", PRODUCT_ADDRESS: "me" }),
+  });
+  const done = once(child, "exit");
+  const request_id = "interrupt-after-notice";
+  let observed: Awaited<ReturnType<typeof pauseAfterGreeting>>, live;
+  try {
+    assert.equal(String((await Promise.race([once(child.stdout, "data"), done]))[0]).trim(), '{"status":"ready"}');
+    observed = await pauseAfterGreeting(p, request_id);
+    live = await readActivity(p, request_id);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await done;
+  }
+  await p.open({ ...autonomous, owner: "me", instances: { peer }, peerTurns: 2 });
+  const restored = await readActivity(p, request_id);
+  const { a, b, send, messages, run_id } = observed;
+  const turn = await p.call({ action: "turn", request_id });
+  assert.deepEqual(await p.call(send), turn);
+  assert.deepEqual(await readActivity(p, request_id), restored);
+  await p.close();
+  assert.deepEqual(p.rows("messages", "SELECT id FROM messages ORDER BY seq").map(r => r.id),
+    [turn.message_id, messages[0].id, messages[1].id]);
+  const runs = p.rows("runtime", "SELECT run_id, status FROM runs ORDER BY rowid");
+  assert.equal(runs.length, 2);
+  assert.deepEqual([runs[1].run_id, runs[1].status], [run_id, "unknown"]);
+  assert.deepEqual([live, restored].map(x => [x.state, x.attempts.length, x.attempts[0]?.run?.status]),
+    [["recording", 2, "running"], ["partial", 2, "unknown"]]);
+  for (const report of [live, restored]) {
+    const [question, greeting] = report.attempts;
+    assert.deepEqual([question.from, question.to, question.message_id, question.received, question.relay],
+      [a.session_id, b.session_id, messages[0].id, true, "scheduled"]);
+    assert.deepEqual([question.run.session_id, question.run.run_id], [b.session_id, run_id]);
+    assert.deepEqual([greeting.parent_id, greeting.from, greeting.to, greeting.action, greeting.message_id],
+      [question.id, b.session_id, "me", "send", messages[1].id]);
+    assert.deepEqual([greeting.delivery, greeting.relay, greeting.run], ["stored", "not_requested", null]);
+  }
+});
+
+test("请求活动 · 在途请求正常关闭时完成剩余接力，重启后保留收尾证据", async t => {
+  const p = setup(t);
+  const gate = join(p.directory, "resume");
+  const peer = { ...instances.peer, args: [instances.peer.args[0], "pause-after-greeting", gate] };
+  const options = { ...autonomous, owner: "me", instances: { peer }, peerTurns: 2 };
+  await p.open(options);
+  const request_id = "drain-after-notice";
+  const { a, b, send, messages, run_id } = await pauseAfterGreeting(p, request_id);
+  assert.equal((await readActivity(p, request_id)).state, "recording");
+  let closed = false;
+  const closing = p.close().then(() => { closed = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const closedBeforeReply = closed;
+  writeFileSync(gate, "continue");
+  await closing;
+  assert.equal(closedBeforeReply, false);
+  await p.open(options);
+  const turn = await p.call({ action: "turn", request_id });
+  assert.equal(turn.status, "replied");
+  const history = await p.call({ action: "history", target: b.target, view: "session" });
+  const [question, greeting, answer] = history.messages;
+  assert.deepEqual([history.messages.length, question.id, greeting.id, answer.reply_to],
+    [3, messages[0].id, messages[1].id, question.id]);
+  const activity = await readActivity(p, request_id);
+  assert.deepEqual([activity.state, activity.attempts.length], ["closed", 4]);
+  const [sent, notice, reply, published] = activity.attempts;
+  assert.deepEqual(activity.attempts.map((x: { message_id: string | null }) => x.message_id),
+    [question.id, greeting.id, answer.id, turn.reply_id]);
+  assert.deepEqual([sent.run.run_id, sent.run.status, reply.run.session_id, reply.run.status],
+    [run_id, "completed", a.session_id, "completed"]);
+  assert.deepEqual([notice.parent_id, reply.parent_id, published.parent_id, published.reply_to],
+    [sent.id, sent.id, reply.id, turn.message_id]);
+  assert.deepEqual(await p.call(send), turn);
+  await p.close();
+  assert.deepEqual(p.rows("runtime", "SELECT status FROM runs").map(r => r.status), ["completed", "completed", "completed"]);
+  assert.equal(p.rows("messages", "SELECT id FROM messages").length, 5);
+});

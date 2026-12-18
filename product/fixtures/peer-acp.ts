@@ -112,9 +112,15 @@ for (;;) {
         if (content.startsWith("forward ")) {
           const list = await tool("discover", {});
           const peer = (list?.sessions as {title:string;address:string}[]).find(p => p.title === content.slice(8));
-          if (peer) await tool("send", { to: peer.address, content:"question" });
+          if (peer) await tool("send", { to: peer.address, content:"question",
+            ...(process.argv[2] === "repeat-send" && { request_id: "same-tool-request" }) });
         } else if (content === "question") {
           if (letter.user_address) await tool("send", {to:letter.user_address, content:"greeting"});
+          if (process.argv[2] === "pause-after-greeting") {
+            process.stdin.once("end", () => process.exit(0));
+            writeFileSync(process.argv[3] + ".sent", "ready");
+            await waitForFile(process.argv[3]);
+          }
           await reply("answer");
         } else if (content === "answer") {
           await tool("reply", { reply_to:letter.user_message_id, content:"heard" });
