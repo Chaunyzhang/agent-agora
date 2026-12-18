@@ -66,6 +66,12 @@ function sessionSet(input: unknown) {
 export async function startProduct(options: Options, emit: (event: object) => void) {
   if (Object.keys(options).some(k => !Object.hasOwn(optionKeys, k))) throw new Error("invalid_configuration");
   const { directory, instances, communication, grants } = options;
+  // Spreading null, false or [] would silently replace a malformed policy with
+  // defaults. Check only the containers we merge. The host validates their contents.
+  if (communication !== undefined && (communication === null || typeof communication !== "object" ||
+      Array.isArray(communication) || (communication.clients !== undefined && !Array.isArray(communication.clients)))) {
+    throw new Error("invalid_communication");
+  }
   mkdirSync(directory, { mode: 0o700, recursive: true });
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) {
@@ -84,7 +90,8 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       Object.values(instances).some(instance => instance.adapter === "acp")) {
     throw new Error("acp_isolation_required");
   }
-  const store = new ProductStore(join(directory, "product.sqlite3"), options.owner === undefined ? undefined : text.parse(options.owner));
+  const store = new ProductStore(join(directory, "product.sqlite3"),
+    options.owner === undefined ? undefined : text.parse(options.owner), "startup");
   const owner = store.owner, token = randomUUID();
   const permitted = (id: string) => !scope || scope.has(id);
   const cleanup: Array<() => unknown> = [() => store.close()];
@@ -123,6 +130,7 @@ export async function startProduct(options: Options, emit: (event: object) => vo
         peers.authorize(request) },
     });
     cleanup.push(() => host.close());
+    store.commitStartup();
     const workspaces = directoryOptions.attach(host);
     await workspaces.checkRestored(permitted);
     toolsReady = id => !workspaces.blocked(id);

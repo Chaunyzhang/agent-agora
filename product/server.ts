@@ -4,7 +4,7 @@ import { lstatSync, unlinkSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import { dataHome, setting } from "../naming.ts";
+import { dataHome, prefix, setting } from "../naming.ts";
 import { reason } from "../application/manager.ts";
 import { startProduct } from "./service.ts";
 
@@ -134,13 +134,20 @@ export async function serveProduct(options: Parameters<typeof startProduct>[0]) 
 
 if (import.meta.main) {
   const env = process.env;
+  let invalidKey: string | undefined;
   try {
     const supported = new Set(["PRODUCT_ADDRESS", "PRODUCT_SESSIONS", "PRODUCT_REPLY_SESSIONS",
       "PRODUCT_PUBLISHER", "PRODUCT_PEER_TURNS", "PRODUCT_ACP_ISOLATION_VERIFIED", "PRODUCT_WORKSPACES",
-      "PRODUCT_WORKSPACE_CATALOG"]);
-    if (Object.keys(env).some(key => key.startsWith("PRODUCT_") && !supported.has(key))) {
-      throw new Error("invalid_configuration");
-    }
+      "PRODUCT_WORKSPACE_CATALOG", ...[
+        "HOME", "INSTANCES", "COMMUNICATION", "ACTIONS", "LOG_DIR", "RUN_TIMEOUT_MS", "ALLOW_CONTROL", "ALLOW_RECOVERY",
+        // Other Hubdek entry points can share the environment. These grant nothing here.
+        "ACCESS", "DB", "PORT", "SOCKET", "URL", "TOKEN", "MCP_URL", "MCP_TOKEN",
+      ].map(key => prefix + key)]);
+    invalidKey = Object.keys(env).find(key => {
+      const upper = key.toUpperCase();
+      return (upper.startsWith("PRODUCT_") || upper.startsWith(prefix)) && !supported.has(key);
+    });
+    if (invalidKey) throw new Error("invalid_configuration");
     const grants = setting("ACTIONS");
     const budget = setting("RUN_TIMEOUT_MS");
     if (env.PRODUCT_PEER_TURNS !== undefined && !/^(0|[1-9]\d*)$/.test(env.PRODUCT_PEER_TURNS)) {
@@ -169,6 +176,7 @@ if (import.meta.main) {
     console.log('{"status":"ready"}');
   } catch (error) {
     process.exitCode = 1;
-    console.error(JSON.stringify({ error: error instanceof SyntaxError ? "invalid_configuration" : reason(error) }));
+    const key = invalidKey && /^[A-Za-z0-9_]{1,64}$/.test(invalidKey) ? invalidKey : undefined;
+    console.error(JSON.stringify({ error: error instanceof SyntaxError ? "invalid_configuration" : reason(error), key }));
   }
 }

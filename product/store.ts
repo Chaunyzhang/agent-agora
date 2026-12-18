@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 export function key(kind: string, ...values: string[]) {
@@ -28,12 +29,29 @@ export type Creation = {
 export class ProductStore {
   readonly #db: DatabaseSync;
   readonly owner: string;
+  #newRoots?: Map<string, WorkspaceRoot>;
 
-  constructor(file: string, address?: string) {
-    const db = this.#db = new DatabaseSync(file, { timeout: 0 });
+  constructor(file: string, address?: string, mode: "ready" | "startup" = "ready") {
+    // An absent product file is evidence for standalone migration. Even an
+    // empty SQLite file would change that evidence before the host accepts.
+    const defer = mode === "startup" && !lstatSync(file, { throwIfNoEntry: false });
+    this.#db = new DatabaseSync(file, { timeout: 0, open: !defer });
+    if (defer) {
+      this.owner = address ?? "user:" + randomUUID();
+      this.#newRoots = new Map();
+      return;
+    }
+    this.owner = this.#initialize(address, mode === "ready");
+  }
+
+  #initialize(address: string | undefined, commit: boolean) {
+    const db = this.#db;
     try {
       if (!db.location()) throw new Error("disk_database_required");
       db.exec("PRAGMA synchronous=FULL; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
+      if (this.#newRoots && db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
+        throw new Error("startup_conflict");
+      }
       if (db.prepare(`SELECT 1 FROM sqlite_schema WHERE type='table'
         AND name NOT IN ('owner','stars','letters','turns','workspace_roots','session_creations')`).get()) throw new Error("wrong_database");
       db.exec(`
@@ -62,20 +80,37 @@ export class ProductStore {
       const columns = db.prepare("SELECT name FROM pragma_table_info('turns')").all().map(c => c.name);
       if (!["large_body", "publisher", "notice"].every(c => columns.includes(c))) throw new Error("unsupported_schema");
       db.prepare("INSERT OR IGNORE INTO owner VALUES (1,?)").run(address ?? "user:" + randomUUID());
-      this.owner = db.prepare("SELECT address FROM owner").get()!.address as string;
-      if (address !== undefined && address !== this.owner) throw new Error("owner_mismatch");
-      db.exec("COMMIT");
+      const owner = db.prepare("SELECT address FROM owner").get()!.address as string;
+      if (address !== undefined && address !== owner) throw new Error("owner_mismatch");
+      if (commit) db.exec("COMMIT");
+      return owner;
     } catch (error) { db.close(); throw error; }
   }
 
+  // Keep schema and registration in the same transaction. Closing the store
+  // before this point rolls both back, including on migration refusal.
+  commitStartup() {
+    if (this.#newRoots) {
+      this.#db.open();
+      this.#initialize(this.owner, false);
+      const roots = this.#newRoots;
+      this.#newRoots = undefined;
+      for (const [id, root] of roots) this.registerRoot(id, root);
+    }
+    this.#db.exec("COMMIT");
+  }
+
   workspaceRoot(id: string) {
+    if (this.#newRoots) return this.#newRoots.get(id);
     return this.#db.prepare("SELECT location,root,identity FROM workspace_roots WHERE id=?").get(id) as WorkspaceRoot | undefined;
   }
   registerRoot(id: string, value: WorkspaceRoot) {
+    if (this.#newRoots) { this.#newRoots.set(id, value); return; }
     this.#db.prepare("INSERT INTO workspace_roots VALUES (?,?,?,?)")
       .run(id, value.location, value.root, value.identity);
   }
   creation(id: string) {
+    if (this.#newRoots) return undefined;
     return this.#db.prepare("SELECT * FROM session_creations WHERE session_id=?").get(id) as Creation | undefined;
   }
   planCreation(row: Omit<Creation, "private_identity" | "confirmed">) {
@@ -177,5 +212,5 @@ export class ProductStore {
     this.#db.prepare(`UPDATE turns SET status=?,seq=?,created_at=?,reply_id=?,error=?,pending=?,large_body=?,notice=?
       WHERE request_id=?`).run(status, seq, created_at, reply_id, error, pending, turn.large_body ?? null, turn.notice, request_id);
   }
-  close() { this.#db.close(); }
+  close() { if (this.#db.isOpen) this.#db.close(); }
 }

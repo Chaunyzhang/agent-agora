@@ -361,6 +361,56 @@ test("真实四表布局必须明确指定来源，曾参与产品对话的独�
   assert.equal(migrate(directory,"--apply",check.plan,"--before-workspaces").required,0);
 });
 
+for (const source of ["--before-workspaces", "--standalone", "registered"]) {
+  test("产品误启动后保留原库及离线核对计划 " + source, async t => {
+    const p = await fixture(t, false);
+    const directory = source === "registered" ? p.directory : join(p.directory, "old");
+    const runtime = join(directory, "runtime.sqlite3"), file = join(directory, "product.sqlite3");
+    const options = { ...p.options, directory, workspaces: { test: p.a } };
+    if (source !== "registered") {
+      const app = await startApplication(options);
+      try { app.open("local","test",p.a); } finally { await app.close(); }
+    }
+    if (source === "--before-workspaces") {
+      const store = new ProductStore(file);
+      try { store.star("local",true); } finally { store.close(); }
+      const db = new DatabaseSync(file);
+      try { db.exec("DROP TABLE session_creations; DROP TABLE workspace_roots"); } finally { db.close(); }
+    }
+    priorRuntime(runtime);
+    const args = source === "registered" ? [] : [source];
+    const before = migrate(directory,"--check",...args);
+    const product = existsSync(file) ? readFileSync(file) : null;
+    const bindings = readFileSync(runtime);
+    await assert.rejects(serveProduct(options), /validation_migration_required/);
+    assert.ok(product ? product.equals(readFileSync(file)) : !existsSync(file), "产品库出现或被修改");
+    assert.ok(readFileSync(runtime).equals(bindings));
+    assert.deepEqual(migrate(directory,"--check",...args),before);
+    migrate(directory,"--apply",before.plan,...args);
+    const close = await serveProduct(options);
+    try {
+      const { contacts } = await productClient(directory).call({action:"contacts"});
+      assert.equal(contacts.length, before.sessions);
+      if (source === "--before-workspaces") assert.equal(contacts[0].starred,true);
+    } finally { await close(); }
+  });
+}
+
+test("首次启动等待宿主期间出现另一套产品数据，不能覆盖或接管", t => {
+  const directory = mkdtempSync(join(tmpdir(),"boot-"));
+  t.after(() => rmSync(directory,{recursive:true,force:true}));
+  const file = join(directory,"product.sqlite3");
+  const pending = new ProductStore(file,"owner","startup");
+  try {
+    assert.equal(existsSync(file),false);
+    const other = new ProductStore(file,"owner");
+    try { other.star("existing",true); } finally { other.close(); }
+    const before = readFileSync(file);
+    assert.throws(() => pending.commitStartup(), /startup_conflict/);
+    assert.ok(before.equals(readFileSync(file)));
+  } finally { pending.close(); }
+});
+
 test("迁移先检查运行库的外键完整性", async t => {
   const p = await fixture(t,false);
   priorRuntime(p.db);

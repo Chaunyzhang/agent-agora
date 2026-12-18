@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { createConnection, createServer, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +14,8 @@ function home(t: TestContext) {
   return path;
 }
 
-async function launch(t: TestContext, entry: string, budget?: string) {
-  const directory = home(t);
-  const env: NodeJS.ProcessEnv = { HUBDEK_HOME: directory };
-  if (budget !== undefined) env.HUBDEK_RUN_TIMEOUT_MS = budget;
+async function launch(t: TestContext, entry: string, config: NodeJS.ProcessEnv = {}, directory = home(t)) {
+  const env = { HUBDEK_HOME: directory, ...config };
   const child = spawn(process.execPath, [join(import.meta.dirname, entry)], {
     cwd: directory, env, timeout: 10_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
   });
@@ -35,7 +33,7 @@ async function launch(t: TestContext, entry: string, budget?: string) {
 for (const entry of ["../application/api.ts", "server.ts"]) {
   test(entry + " 未设置执行时限或使用合法边界值时可启动", async t => {
     for (const budget of [undefined, "1", "2147483647"]) {
-      const result = await launch(t, entry, budget);
+      const result = await launch(t, entry, { HUBDEK_RUN_TIMEOUT_MS: budget });
       assert.equal(result.code, 0, result.stderr);
       assert.equal(result.stdout, '{"status":"ready"}');
     }
@@ -43,12 +41,54 @@ for (const entry of ["../application/api.ts", "server.ts"]) {
 
   test(entry + " 显式空值与非法执行时限必须拒绝启动", async t => {
     for (const budget of ["", "0", "-1", "1.5", "2147483648", "invalid"]) {
-      const result = await launch(t, entry, budget);
+      const result = await launch(t, entry, { HUBDEK_RUN_TIMEOUT_MS: budget });
       assert.deepEqual(result, { code: 1, stdout: "", stderr: '{"error":"invalid_timeout"}' },
         "HUBDEK_RUN_TIMEOUT_MS=" + JSON.stringify(budget));
     }
   });
 }
+
+for (const name of ["HUBDEK_PRODUCT_SESSIONS", "HUBDEK_ACTION", "HUBDEK_COMMUNICATON", "product_sessions",
+  "HUBDEK_TEST_AGENT", "HUBDEK_RECOVERY_AGENT"]) {
+  test("产品入口在写入前拒绝未声明的配置名 " + name, async t => {
+    const directory = home(t);
+    const result = await launch(t, "server.ts", { [name]: name === "HUBDEK_ACTION" ? '{"sessions":[]}' : "[]" }, directory);
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(JSON.parse(result.stderr), { error: "invalid_configuration", key: name });
+    assert.deepEqual(readdirSync(directory), []);
+  });
+}
+
+test("产品入口不泄露异常键名中的控制字符或配置内容", async t => {
+  const result = await launch(t, "server.ts", { ["PRODUCT_BAD\nKEY"]: "private-value" });
+  assert.deepEqual(result, { code: 1, stdout: "", stderr: '{"error":"invalid_configuration"}' });
+});
+
+test("产品装配用户地址前拒绝无效通信配置，不能把错误值变成默认权限", async t => {
+  for (const value of [null, false, 0, "", [], { clients: null }, { clients: "" }]) {
+    const directory = home(t);
+    const env = { HUBDEK_COMMUNICATION: JSON.stringify(value) };
+    const result = await launch(t, "server.ts", env, directory);
+    assert.deepEqual(result, { code: 1, stdout: "", stderr: '{"error":"invalid_communication"}' }, env.HUBDEK_COMMUNICATION);
+    await assert.rejects(async () => {
+      const close = await serveProduct({ directory, instances: {}, communication: JSON.parse(env.HUBDEK_COMMUNICATION) });
+      await close();
+    }, /invalid_communication/);
+    assert.deepEqual(readdirSync(directory), []);
+  }
+});
+
+test("产品接受正式限制项，并兼容其他入口共用的环境", async t => {
+  const result = await launch(t, "server.ts", {
+    PRODUCT_SESSIONS: "[]", PRODUCT_REPLY_SESSIONS: "[]", HUBDEK_ACTIONS: '{"sessions":[]}',
+    HUBDEK_COMMUNICATION: "{}", HUBDEK_INSTANCES: "{}", HUBDEK_ALLOW_CONTROL: "0", HUBDEK_ALLOW_RECOVERY: "0",
+    HUBDEK_SOCKET: "unused", HUBDEK_DB: "unused", HUBDEK_ACCESS: "unused", HUBDEK_PORT: "unused",
+    HUBDEK_MCP_URL: "unused", HUBDEK_MCP_TOKEN: "unused", HUBDEK_URL: "unused", HUBDEK_TOKEN: "unused",
+    HUBDEK_LOG_DIR: home(t), HUBDEK_RUN_TIMEOUT_MS: "1500", OTHER_ACTIONS: "unused",
+  });
+  assert.deepEqual(result, { code: 0, stdout: '{"status":"ready"}', stderr: "" });
+});
 
 // Control only the outcome of a connection to this test's product socket.
 function intercept(t: TestContext, path: string, onProbe: (socket: Socket) => void) {

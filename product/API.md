@@ -7,8 +7,9 @@
 - 产品进程直接托管 Application，每个数据目录只运行一个宿主。原来的 `npm run app` 与产品后台不能同时占用同一目录。产品模式对外提供 `product.sock`。既有会话从同一数据目录加载。
 - 如果 `product.sock` 已存在，启动时最多等待 1 秒探测连接。连接成功或探测超时都保留原路径并以 `socket_path_in_use` 退出。仅当系统明确拒绝连接且复查仍是原套接字时才清理。该时限只适用于探测，独立于模型执行时限。
 - `HUBDEK_HOME` 指向私有数据目录，默认使用项目根目录的 `.hubdek/`。客户端和后台使用同一个绝对路径。目录归当前系统用户所有，权限为 0700，`product.sock` 的完整路径限 103 字节。
-- 工具服务名固定为 `hubdek`。嵌入选项和 `PRODUCT_*` 配置只接受已声明的字段。启动前核对配置、会话引用和数据结构，见[名称与数据](../README.md#名称与数据)。
+- 工具服务名固定为 `hubdek`。嵌入选项和产品启动命令只接受已声明的配置。命令行按名称检查 `PRODUCT_*` 和 `HUBDEK_*` 两个保留前缀。前缀大小写错误、未知键或错误组合（如 `HUBDEK_PRODUCT_SESSIONS`、`HUBDEK_ACTION`）会在打开数据目录前返回 `invalid_configuration`。普通变量名会通过 `key` 标明首个错误项，不回显配置值。已有网关、管理和工具客户端专用环境变量可以共存，不会替代产品的权限配置。测试命令专用的变量仅传给对应测试进程。启动前核对配置、会话引用和数据结构，见[名称与数据](../README.md#名称与数据)。
 - `HUBDEK_INSTANCES` 提供 [Agent 启动配置](../README.md#启动配置进程与会话)。恢复已有会话时保留对应的配置。缺少启动配置时无法新建会话。`HUBDEK_COMMUNICATION` 和 `HUBDEK_ACTIONS` 分别约束通信路径和可用动作，`HUBDEK_RUN_TIMEOUT_MS` 指定执行时限。
+- `HUBDEK_COMMUNICATION` 和嵌入选项 `communication` 必须是对象，配置 `clients` 时必须用数组。传入 `null`、`false` 或把数组当作整个对象会报 `invalid_communication`。省略或 `{}` 沿用默认路径，`{"rules":[]}` 明确禁止发送和发现。
 - 一个目录对应一个用户。首次运行自动生成稳定地址，也可在首次启动前用 `PRODUCT_ADDRESS` 指定。不要在 `HUBDEK_COMMUNICATION.clients` 重复登记它。后台为用户地址开通已发历史。后台代答需要双向路径，自主通信按每封信的方向核验。
 - `PRODUCT_SESSIONS` 控制可见、可管理的会话。省略时显示目录内全部受管理会话。指定清单后禁止新建。
 - `HUBDEK_ACTIONS` 控制 Agent 自主使用的通信工具。`PRODUCT_REPLY_SESSIONS` 单独指定允许后台代答私聊的会话。代答只会回给当前用户，必须匹配已核验的原消息，仍受会话可见范围与双向通信规则约束。代答清单不会给 Agent 增加工具。
@@ -204,6 +205,8 @@ Claude 给 Codex 发信，Claude 窗口可折叠展示发出的正文和目标�
 ## 切换与回退
 
 工作区登记和创建回执在 `product.sqlite3` 的 `workspace_roots`、`session_creations` 中。实际绑定和必须核验的会话编号在 `runtime.sqlite3` 的 `sessions`、`session_validation` 中。新建数据目录无需迁移。旧运行库有会话但没有核验表时，程序返回 `validation_migration_required`，不会启动任何会话或推断授权。旧程序会拒绝带新表的运行库，禁止删表降级。
+
+产品库的建表和工作区登记在应用宿主接受启动后才提交。因 `validation_migration_required` 拒绝时，原有产品库保留原结构和记录，没有产品库的独立宿主也不会多出该文件。等待期间若原本缺失的产品库已被其他启动者初始化，返回 `startup_conflict`，需先核对数据目录和启动者。此保护只覆盖产品库，不能替代离线核对与完整备份。
 
 切换前停止新请求，等执行和排队项结束，核对未确认回执。正常关闭服务后，将整个私有数据目录与旧启动配置一同备份，核对数据库完整性。切换后先核对原联系人、双向历史、收件和授权状态。
 
