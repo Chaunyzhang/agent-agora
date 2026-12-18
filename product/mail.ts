@@ -8,11 +8,11 @@ type Frame = {
   messages: Letter[]; throughSeq: number; nextAfterSeq: number; hasMore: boolean;
 };
 
-// The product owns one user, not an Agent membership. Its gateway reads need
-// both readOwnSent and received history, including seq and created_at.
-export async function openMail(url: string, token: string, store: ProductStore,
-  receive: (letter: Letter) => void) {
-  const owner = store.owner;
+type Request = (packet: object) => Promise<Frame>;
+// Separate credentials and sockets, shared transport and reconnect behaviour.
+export async function openChannel(url: string, token: string, inbox?: {
+  receive(item: Letter): void; sync(request: Request): Promise<void>;
+}) {
   let socket: WebSocket | undefined, closing = false;
   let retry: NodeJS.Timeout | undefined, delay = 100;
   const pending = new Map<string, PromiseWithResolvers<Frame>>();
@@ -56,13 +56,32 @@ export async function openMail(url: string, token: string, store: ProductStore,
       try {
         const frame: Frame = JSON.parse(raw.toString());
         if (frame.type === "message") {
-          if (frame.message.to !== owner) throw new Error("invalid_response");
-          receive(frame.message);
+          if (!inbox) throw new Error("invalid_response");
+          inbox.receive(frame.message);
         } else if (frame.requestId && frame.type !== "subscribed") {
           pending.get(frame.requestId)?.resolve(frame);
         }
       } catch { ws.terminate(); }
     });
+    await inbox?.sync(request);
+    delay = 100;
+  }
+
+  try { await connect(); }
+  catch (error) { close(); throw error; }
+  return { close, request };
+}
+
+export async function openMail(url: string, token: string, store: ProductStore,
+  receive: (letter: Letter) => void) {
+  const owner = store.owner;
+  const { close, request } = await openChannel(url, token, {
+    receive(item) {
+      if (item.to !== owner) throw new Error("invalid_response");
+      receive(item);
+    }, sync,
+  });
+  async function sync(request: Request) {
     // Only the subscription advances the inbox watermark. A reply receipt
     // arriving ahead of another sender must never skip that sender's letter.
     const last = store.latest(false);
@@ -77,11 +96,8 @@ export async function openMail(url: string, token: string, store: ProductStore,
       afterSeq = page.nextAfterSeq;
       throughSeq = page.throughSeq;
     }
-    delay = 100;
   }
 
-  try { await connect(); }
-  catch (error) { close(); throw error; }
   return {
     close,
     async read(id: string) {

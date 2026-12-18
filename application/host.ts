@@ -1,13 +1,13 @@
 import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { applicationAccess, type Communication } from "./access.ts";
+import { applicationAccess, type Communication, type HistoryReader } from "./access.ts";
 import { startGateway } from "../gateway-server.ts";
 import { runtimeLog } from "../runtime-log.ts";
 import { acp } from "../agent/adapters/acp.ts";
 import { claudeSdk, nativeToolNames } from "../agent/adapters/claude-sdk.ts";
 import { startCommunication, type ToolOptions } from "../agent/communication.ts";
-import { AgentRuntime } from "../agent/runtime.ts";
+import { AgentRuntime, type SessionValidation } from "../agent/runtime.ts";
 import { presence } from "../interaction/actions/presence.ts";
 import type { Adapter, Control, Session } from "../agent/contract.ts";
 import { manage, type Manager } from "./manager.ts";
@@ -40,8 +40,10 @@ function drivers(config: z.infer<typeof profiles>, chat: Awaited<ReturnType<type
 export async function startApplication(options: {
   directory: string; instances: z.infer<typeof profiles>; logDirectory?: string; communication?: Communication;
   tools?: ToolOptions;
+  historyReader?: HistoryReader;
   runTimeoutMs?: number;
   allowControl?: (session: Session, request: Control) => boolean;
+  validation?: SessionValidation;
   verifyStop?: (sessionId: string, runId: string, evidence: string) => boolean;
 }) {
   const { directory } = options;
@@ -51,7 +53,7 @@ export async function startApplication(options: {
   }
   const config = profiles.safeParse(options.instances);
   if (!config.success) throw new Error("invalid_instances");
-  const access = applicationAccess(options.communication);
+  const access = applicationAccess(options.communication, options.historyReader);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || (stat.mode & 0o077) || stat.uid !== process.getuid?.()) {
@@ -85,7 +87,7 @@ export async function startApplication(options: {
     cleanup.push(() => runtime?.close(), () => chat.close());
     let manager: Manager | undefined;
     runtime = new AgentRuntime(join(directory, "runtime.sqlite3"), drivers(config.data, chat), {
-      verifyStop: options.verifyStop, allowControl: options.allowControl,
+      verifyStop: options.verifyStop, allowControl: options.allowControl, validation: options.validation,
       observe(event) {
         if (event.operation === "agent.disconnected") manager?.disconnected(event.sessionId);
         log?.observe(event);
@@ -95,7 +97,8 @@ export async function startApplication(options: {
     const { restore, drain, disconnected, ...api } = manager;
     cleanup.push(drain);
     await restore();
-    return { ...api, contact: chat.contact, toolNames: chat.toolNames, configureActions: chat.configureActions,
+    return { ...api, requiresValidation: (id: string) => runtime!.requiresValidation(id),
+      contact: chat.contact, toolNames: chat.toolNames, configureActions: chat.configureActions,
       close: () => closing ??= shutdown() };
   } catch (error) {
     await shutdown();

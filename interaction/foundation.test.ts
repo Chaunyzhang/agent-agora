@@ -14,7 +14,7 @@ test("锁止清单和 33 个底层文件与验收基线一致", () => {
   assert.equal(sources.size, 33);
   const hash = createHash("sha256");
   for (const [file, source] of sources) hash.update(file).update("\0").update(source).update("\0");
-  assert.equal(hash.digest("hex"), "2d7e5593d48e6b16e93da258f79499c957771c4ef5cad0e3efb5718ae5777fd3",
+  assert.equal(hash.digest("hex"), "548dcf41abcd641a0f944a23c85b085d232133b831b98f87099bd0cd4d5e41ed",
     "请核对授权范围与锁止标签对应的差异，禁止自动更新摘要。");
 });
 

@@ -5,8 +5,12 @@ import { z } from "zod";
 import { startApplication, type Application } from "../application/host.ts";
 import type { Configuration } from "../interaction/settings.ts";
 import { createChat, ids, receipt, directChatPolicy, allowAgentAction } from "./chat.ts";
-import { openMail, type Mail } from "./mail.ts";
+import { collaboration } from "./collaboration.ts";
+import { SessionScheduler } from "./session-scheduler.ts";
+import { openChannel, openMail, type Mail } from "./mail.ts";
+import { conversations } from "./conversation.ts";
 import { key, ProductStore, type Letter } from "./store.ts";
+import { localWorkspaces, workspaceId, type WorkspaceEntry } from "./workspace.ts";
 
 const text = z.string().min(1).refine(s => s.isWellFormed() && !s.includes("\0"));
 const request_id = text.max(256);
@@ -17,22 +21,39 @@ const page = { limit: z.int().min(1).max(50).default(25), cursor: z.string().reg
 const commands = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("contacts") }),
   z.strictObject({ action: z.literal("recent"), ...page }),
-  z.strictObject({ action: z.literal("history"), target, ...page }),
+  z.strictObject({ action: z.literal("history"), target, ...page, view: z.literal("session").optional(),
+    cursor: z.string().max(128).optional() }).refine(op => op.view === "session" || page.cursor.safeParse(op.cursor).success),
   z.strictObject({ action: z.enum(["start", "stop", "join"]), session_id }),
-  z.strictObject({ action: z.literal("send"), target, request_id, content: text.refine(s => !!s.trim()) }),
+  z.strictObject({ action: z.literal("send"), target, request_id, content: text.refine(s => !!s.trim()),
+    queue: z.boolean().optional(), wake: z.boolean().optional(), read_workspace: z.boolean().optional(),
+    delivery_only: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("cancel"), request_id }),
+  z.strictObject({ action: z.literal("send_now"), request_id, interrupt_request_id: request_id }),
+  z.strictObject({ action: z.literal("inspect"), session_id }),
+  z.strictObject({ action: z.literal("control"), session_id, request_id,
+    control: z.enum(["model","compact"]), value: text.optional() }),
+  z.strictObject({ action: z.literal("confirm_stopped"), session_id, run_id: text,
+    verified_stopped: z.literal(true), evidence: text }),
   z.strictObject({ action: z.literal("turn"), request_id }),
   z.strictObject({ action: z.literal("star"), contact_id, starred: z.boolean() }),
-  z.strictObject({ action: z.literal("create"), instance_id: text, title: text.trim().min(1).max(256), request_id }),
+  z.strictObject({ action: z.literal("workspaces"), instance_id: text }),
+  z.strictObject({ action: z.literal("create"), instance_id: text, title: text.trim().min(1).max(256),
+    request_id, workspace_id: workspaceId.optional() }),
 ]);
 
-type Options = Pick<Parameters<typeof startApplication>[0], "directory" | "instances" | "communication" | "runTimeoutMs"> & {
+type Options = Pick<Parameters<typeof startApplication>[0],
+  "directory" | "instances" | "communication" | "runTimeoutMs" | "allowControl" | "verifyStop" | "logDirectory"> & {
   owner?: string; sessions?: string[]; replySessions?: string[]; grants?: Configuration;
+  peerTurns?: number; acpIsolationVerified?: boolean; workspaces?: Record<string,string>;
+  publisher?: string; workspaceCatalog?: WorkspaceEntry[];
 };
 
 // A misspelled restriction must not enable the default policy.
 const optionKeys: Record<keyof Options, true> = {
   directory: true, instances: true, communication: true, runTimeoutMs: true,
   owner: true, sessions: true, replySessions: true, grants: true,
+  allowControl: true, verifyStop: true, logDirectory: true, peerTurns: true,
+  acpIsolationVerified: true, workspaces: true, workspaceCatalog: true, publisher: true,
 };
 
 function sessionSet(input: unknown) {
@@ -52,8 +73,19 @@ export async function startProduct(options: Options, emit: (event: object) => vo
   }
   const scope = sessionSet(options.sessions);
   const replySessions = sessionSet(options.replySessions);
+  const peerTurns = options.peerTurns === undefined ? 0 : options.peerTurns;
+  const publisher = options.publisher === undefined ? "host" : options.publisher;
+  if (publisher !== "agent" && publisher !== "host") throw new Error("invalid_publisher");
+  const autonomous = publisher === "agent";
+  const mode = peerTurns ? "collaboration" : "direct";
+  const peers = collaboration(peerTurns, autonomous);
+  // ACP may run tools without asking the host. The operator verifies the external sandbox.
+  if ((peerTurns || autonomous) && options.acpIsolationVerified !== true &&
+      Object.values(instances).some(instance => instance.adapter === "acp")) {
+    throw new Error("acp_isolation_required");
+  }
   const store = new ProductStore(join(directory, "product.sqlite3"), options.owner === undefined ? undefined : text.parse(options.owner));
-  const owner = store.owner, token = randomUUID(), active = new Set<string>();
+  const owner = store.owner, token = randomUUID();
   const permitted = (id: string) => !scope || scope.has(id);
   const cleanup: Array<() => unknown> = [() => store.close()];
   let closing = false;
@@ -67,18 +99,37 @@ export async function startProduct(options: Options, emit: (event: object) => vo
     if (errors.length) throw new AggregateError(errors, "cleanup_unconfirmed");
   }
   try {
-    const app = await startApplication({
+    const known = new Map<string, ReturnType<typeof ids>>();
+    const scheduler = new SessionScheduler(changed);
+    const historyToken = randomUUID();
+    const directoryOptions = localWorkspaces(store, options);
+    let toolsReady: (id:string) => boolean = () => false;
+    const host = await startApplication({
+      validation: directoryOptions.validation,
       directory, instances, runTimeoutMs: options.runTimeoutMs,
+      logDirectory: options.logDirectory, allowControl: options.allowControl, verifyStop: options.verifyStop,
       communication: { ...communication, clients: [
         ...communication?.clients ?? [], { address: owner, token, readOwnSent: true },
       ] },
-      tools: { grants, authorize: request => allowAgentAction(owner, active, request) },
+      historyReader: { token: historyToken, allows: id => known.has(id) },
+      tools: { grants, onDelivery: peers.onDelivery, observe(event) {
+        // A joined but stopped recipient has no active inbox. Invalidate the view
+        // without pretending the recipient saw the message or starting a turn.
+        if (event.status === "completed" && (event.operation === "action.send" || event.operation === "action.reply") &&
+          event.target && known.has(event.target) && known.has(event.sessionId) && !app.status(event.target).receiving) {
+          emit({ type: "session_reset" });
+        }
+      }, authorize: request => toolsReady(request.session_id) && (autonomous || allowAgentAction(owner, scheduler, request)) &&
+        peers.authorize(request) },
     });
-    cleanup.push(() => app.close());
+    cleanup.push(() => host.close());
+    const workspaces = directoryOptions.attach(host);
+    await workspaces.checkRestored(permitted);
+    toolsReady = id => !workspaces.blocked(id);
+    const { app } = workspaces;
     const profiles = scope ? [] : Object.keys(instances).map(instance_id =>
       ({ instance_id, agent: app.describe(instance_id).agent }));
     const stars = store.stars();
-    const known = new Map<string, ReturnType<typeof ids>>();
     const targets = new Map<string, string>();
     function register(peer: string) {
       if (!permitted(peer) || known.has(peer)) return;
@@ -98,16 +149,29 @@ export async function startProduct(options: Options, emit: (event: object) => vo
     }
 
     const visible = (id: string) => known.has(id);
-    const policy = directChatPolicy(app, { owner, active, visible, rules: communication?.rules, replySessions, grants });
+    const policy = directChatPolicy(app, { owner, peers, scheduler, visible, rules: communication?.rules, replySessions, grants, publisher,
+      workspaceBlock: workspaces.blocked,
+      workspace(peer) {
+        if (peerTurns) return;
+        const row = app.status(peer, { includeCwd: true });
+        const profile = instances[row.instance_id];
+        if (profile?.adapter === "claude-sdk" && profile.native_tools?.includes("Read")) {
+          return workspaces.readable(peer, row.instance_id, row.cwd);
+        }
+      } });
     type Row = ReturnType<Application["list"]>[number];
     function contact(row: Omit<Row, "created_at">) {
       const { session_id: peer, agent, title, connected, joined, state, receiving, error } = row;
-      const busy = active.has(peer) || state === "running" || state === "busy";
-      const blocked = policy.blocked(row);
+      const busy = scheduler.has(peer) || state === "running" || state === "busy";
+      const workspaceError = workspaces.blocked(peer);
+      const execution = policy.blocked(row,workspaceError);
+      const queue = chat.queueStatus(row,workspaceError);
+      const blocked = autonomous || queue.can_queue ? policy.sendBlock(row) : execution;
       return { ...known.get(peer)!, session_id: peer, name: title ?? peer, agent, starred: stars.has(peer),
         connected, joined, receiving, state, error: error ?? null, can_send: !blocked, blocked,
-        can_start: !busy && (!connected || (joined && !receiving)) && state !== "unknown", can_stop: !busy && connected,
-        can_join: !busy && !joined && state !== "unknown" };
+        ...queue, ...(autonomous && { publisher }), execution_blocked: execution,
+        can_start: !workspaceError && !busy && (!connected || (joined && !receiving)) && state !== "unknown", can_stop: !busy && connected,
+        can_join: !workspaceError && !busy && !joined && state !== "unknown", reply_allowed: policy.replyAllowed(peer) };
     }
     function describe(peer: string) {
       if (!known.has(peer)) throw new Error("not_found");
@@ -119,7 +183,8 @@ export async function startProduct(options: Options, emit: (event: object) => vo
     function message(letter: Letter) {
       const mine = letter.from === owner;
       const peer = mine ? letter.to : letter.from;
-      const { id, seq, created_at, content, reply_to } = letter;
+      const { id, seq, created_at, reply_to } = letter;
+      const content = mine ? letter.content : store.body(letter);
       const t = mine && store.forMessage(id);
       return { ...known.get(peer)!, id, seq, created_at, mine, content, reply_to,
         ...(t && { turn: receipt(owner, t) }) };
@@ -135,11 +200,18 @@ export async function startProduct(options: Options, emit: (event: object) => vo
     }
     const mail: Mail = await openMail(app.gateway().url, token, store, receive);
     cleanup.push(mail.close);
-    const chat = createChat(app, store, mail, policy, { active, visible, receive, changed, emit });
+    const reader = await openChannel(app.gateway().url, historyToken);
+    cleanup.push(reader.close);
+    const sessions = conversations(reader, owner, known, message, emit);
+    const chat = createChat(app, store, mail, policy, { scheduler, visible, receive, changed, emit });
     onIndexed = chat.observed;
     cleanup.push(app.watch(event => {
+      if (event.type === "received" && !event.replay) {
+        void sessions.received(event.session_id, event.id, event.seq);
+      }
       if (event.type === "changed") {
         if (event.reason === "opened") register(event.session_id);
+        if (event.reason === "inbox_closed" && visible(event.session_id)) emit({ type: "session_reset" });
         changed(event.session_id);
       }
     }));
@@ -153,15 +225,16 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       const op = parsed.data;
       switch (op.action) {
         case "contacts":
-          return { contacts: app.list().filter(row => known.has(row.session_id)).map(contact), profiles };
+          return { contacts: app.list().filter(row => known.has(row.session_id)).map(contact), profiles,
+            ...(scope ? {} : { policy: { mode, peer_turns: peerTurns,
+              reply_restricted: !!replySessions || !!grants, actions_restricted: !!grants,
+              sharing_configured: [...directoryOptions.defaults.keys()] } }) };
+        case "workspaces":
         case "create": {
           if (!profiles.some(p => p.instance_id === op.instance_id)) throw new Error("forbidden");
+          if (op.action === "workspaces") return directoryOptions.list(op.instance_id);
           const id = key("session", owner, op.request_id);
-          const cwd = join(directory, "workspaces", id);
-          mkdirSync(cwd, { recursive: true, mode: 0o700 });
-          const row = app.open(id, op.instance_id, cwd);
-          if (row.title && row.title !== op.title) throw new Error("id_conflict");
-          if (!row.title) await app.configure(id, { title: op.title });
+          if (await workspaces.create(id,op,known.has(id))) changed(id);
           return describe(id);
         }
         case "star": {
@@ -171,25 +244,45 @@ export async function startProduct(options: Options, emit: (event: object) => vo
           changed(id);
           return describe(id);
         }
-        case "start": case "stop": case "join": {
+        case "start": case "stop": case "join": case "control": case "confirm_stopped": {
           const id = op.session_id;
           if (!known.has(id)) throw new Error("not_found");
-          if (active.has(id)) throw new Error("session_busy");
-          active.add(id);
-          changed(id);
+          if (op.action === "control" && !options.allowControl) {
+            throw new Error(scheduler.has(id) ? "session_busy" : "forbidden");
+          }
+          const release = scheduler.reserve(id);
           try {
+            if (op.action === "confirm_stopped") return await app.confirmStopped(id, op.run_id, op.evidence);
+            if (op.action === "control") {
+              return await app.control({ session_id: id, run_id: key("product-control", owner, op.request_id),
+                action: op.control, value: op.value });
+            }
             if (op.action === "join") await app.configure(id, { join_communication: true });
             else await app[op.action](id);
-          } finally { active.delete(id); changed(id); }
+          } finally { release(); }
           return describe(id);
         }
-        case "send": return chat.send(resolve(op.target), op.request_id, op.content);
+        case "send": return chat.send(resolve(op.target), op.request_id, op.content, op);
+        case "cancel": return chat.cancel(op.request_id);
+        case "send_now": return chat.sendNow(op.request_id, op.interrupt_request_id);
+        case "inspect": {
+          const id = op.session_id;
+          if (!known.has(id)) throw new Error("not_found");
+          const { state, actions, last_run, joined } = app.status(id);
+          return { state, actions, last_run, mode, peer_turns: peerTurns,
+            workspace: workspaces.details(id,known.keys()),
+            registered_tools: joined ? app.toolNames(id) : [], can_read_workspace: !!policy.workspace(id),
+            control_enabled: !!options.allowControl, recovery_enabled: !!options.verifyStop };
+        }
         case "turn": {
           const t = store.turn(op.request_id);
           if (!t || !known.has(t.peer)) throw new Error("not_found");
           return receipt(owner, t);
         }
         case "recent": case "history": {
+          if (op.action === "history" && op.view === "session") {
+            return sessions.history(resolve(op.target), op);
+          }
           const peer = op.action === "history" ? resolve(op.target) : undefined;
           const { rows, next_cursor } = store.page(op, peer, known.keys());
           const messages = await Promise.all(rows.filter(row => known.has(row.peer)).map(async row => {

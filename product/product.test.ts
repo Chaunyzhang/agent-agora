@@ -2,7 +2,7 @@ import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,6 +15,7 @@ import { childEnvironment } from "../agent/adapters/environment.ts";
 import { productClient } from "./client.mjs";
 import { serveProduct } from "./server.ts";
 import { ProductStore } from "./store.ts";
+import { localWorkspaces } from "./workspace.ts";
 
 const instances = { test: { adapter: "acp" as const, agent: "fixture", command: process.execPath,
   args: [join(import.meta.dirname, "../agent/fixtures/acp-peer.ts"), "application"] } };
@@ -139,6 +140,37 @@ test("只读我参与的双向历史，恢复索引不会执行，范围过滤�
   assert.deepEqual(audit(opts), []);
 });
 
+test("完整会话 · 稀疏序号、跨网关分帧、大量隐藏记录和离线双向历史", async t => {
+  const opts = temp(t);
+  const app = await startApplication(opts);
+  const ids: string[] = [];
+  try {
+    for (const id of ["A","B","hidden","other"]) {
+      app.open(id, "test", opts.directory);
+      await app.configure(id, { join_communication:true });
+    }
+    ids.push((await app.send("A", { to:"B", content:"first" })).id);
+    for (let i = 0; i < 40; i++) await app.send("hidden", { to:"other", content:"gap" });
+    for (let i = 0; i < 7; i++) ids.push((await app.send("B", { to:"A", content:"x".repeat(740000) })).id);
+    for (let i = 0; i < 19; i++) await app.send("hidden", { to:"A", content:"private" });
+    ids.push((await app.send("A", { to:"B", content:"last" })).id);
+  } finally { await app.close(); }
+  const { call, close } = await start(t, { ...opts, sessions:["A","B"] });
+  for (const {contact_id} of (await call({action:"contacts"})).contacts) {
+    const command = { action:"history", view:"session", target:{contact_id}, limit:8 };
+    const latest = await call(command);
+    assert.deepEqual(latest.messages.map((m:any)=>m.id), ids.slice(1));
+    const previous = await call({ ...command, cursor:latest.next_cursor });
+    assert.deepEqual(previous.messages.map((m:any)=>m.id), ids.slice(0,1));
+    assert.equal(previous.next_cursor, null);
+    await assert.rejects(call({ ...command, cursor:"1.2" }), /invalid_cursor/);
+    await assert.rejects(call({ ...command, view:undefined, cursor:latest.next_cursor }), /invalid_request/);
+  }
+  assert.deepEqual((await call({action:"recent"})).conversations, []);
+  await close();
+  assert.deepEqual(audit(opts), []);
+});
+
 test("历史正序、最近对话倒序，翻页过程中新增消息不重不漏", async t => {
   const { call, create, send } = await start(t, temp(t));
   const a = await create("A"), b = await create("B");
@@ -229,14 +261,14 @@ test("单向通信或动作授权不足时禁止发送，受限入口不暴露�
   assert.deepEqual(audit(opts), []);
 });
 
-test("执行中拒绝插队和停止，超时后的重试与历史回放不重跑", async t => {
+test("执行中显式不排队仍拒绝插队和停止，超时后的重试与历史回放不重跑", async t => {
   const opts = temp(t);
   const { create, call, close } = await start(t, { ...opts, runTimeoutMs: 600 });
   const a = await create("A");
   const cmd = { action: "send", target: a.target, request_id: "busy", content: "stop" };
   const ack = await call(cmd);
   assert.equal((await call(cmd)).message_id, ack.message_id);
-  await assert.rejects(call({ ...cmd, request_id: "other" }), /session_busy/);
+  await assert.rejects(call({ ...cmd, request_id: "other", queue:false }), /session_busy/);
   await assert.rejects(call({ action: "stop", session_id: a.session_id }), /session_busy/);
   await close();
   const next = await start(t, opts);
@@ -278,7 +310,8 @@ test("原生执行已完成但正文在写入前丢失，恢复时标记 reply_m
   const store = new ProductStore(join(opts.directory, "product.sqlite3"));
   const row = store.begin("lost", a.session_id, "missing");
   const client = { address: store.owner, token: "temporary", readOwnSent: true };
-  const app = await startApplication({ ...opts, communication: { clients: [client] } });
+  const app = await startApplication({ ...opts, communication: { clients: [client] },
+    validation:localWorkspaces(store,opts).validation });
   const gateway = await connectGateway({ ...app.gateway(), token: client.token }, store.owner);
   try {
     await app.start(a.session_id);
@@ -344,6 +377,7 @@ test("独立后台进程经公开接口创建和收发，客户端退出不影�
   await call({ action: "stop", session_id });
   first.child.kill("SIGKILL");
   await first.exited;
+  assert.ok(lstatSync(join(directory, "product.sock")).isSocket());
   const next = await launch();
   assert.equal((await call(command)).status, "replied");
   assert.equal((await call({ action: "history", target })).messages.length, 2);
@@ -486,4 +520,21 @@ test("未声明的配置和命令必须拒绝，不能静默采用默认授权",
     await assert.rejects(call({ action: "unknown", from: "A", to: "B", request_id: "x", content: "x" }), /invalid_request/);
     assert.deepEqual((await call({ action: "recent" })).conversations, []);
   } finally { await close(); }
+});
+
+test("产品库缺失必要字段必须在恢复前拒绝且不改变表结构", t => {
+  const { directory } = temp(t);
+  const file = join(directory, "product.sqlite3");
+  const store = new ProductStore(file, "me");
+  store.begin("q", "B", "hello");
+  store.close();
+  const db = new DatabaseSync(file);
+  try { db.exec("ALTER TABLE turns DROP COLUMN notice"); }
+  finally { db.close(); }
+  assert.throws(() => new ProductStore(file, "me"), /unsupported_schema/);
+  const after = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.throws(() => after.prepare("SELECT notice FROM turns"), /no such column/);
+    assert.equal(after.prepare("SELECT status FROM turns").get()?.status, "sending");
+  } finally { after.close(); }
 });

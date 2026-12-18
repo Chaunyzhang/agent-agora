@@ -24,14 +24,22 @@ function events() {
     emit(event: object) {
       const live = "type" in event && event.type === "preview";
       if (!live) seq++;
-      const line = JSON.stringify(live ? event : { ...event, cursor: cursor() }) + "\n";
+      let line = JSON.stringify(live ? event : { ...event, cursor: cursor() }) + "\n";
+      // A very large preview must not disconnect subscribers. An oversized
+      // durable notification invalidates the snapshot without losing its cursor.
+      if (Buffer.byteLength(line) > 1024 * 1024) {
+        if (live) return;
+        line = JSON.stringify({ type: "reset", cursor: cursor() }) + "\n";
+      }
       if (!live) {
         const size = Buffer.byteLength(line);
         history.push({ seq, line, bytes: size });
         bytes += size;
         while (history.length > 512 || bytes > 2 * 1024 * 1024) bytes -= history.shift()!.bytes;
       }
-      for (const stream of streams) write(stream, line);
+      for (const stream of streams) {
+        if (!live || stream.writableLength < 256 * 1024) write(stream, line);
+      }
     },
     watch(res: ServerResponse, after: string | null) {
       res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
@@ -54,20 +62,30 @@ async function releaseStale(path: string) {
   if (!stat) return;
   if (!stat.isSocket() || stat.uid !== process.getuid?.()) throw new Error("socket_path_in_use");
   const probe = createConnection(path);
-  try { await once(probe, "connect"); throw new Error("socket_path_in_use"); }
-  catch (error) {
+  const deadline = AbortSignal.timeout(1000);
+  try {
+    await once(probe, "connect", { signal: deadline });
+  } catch (error) {
+    // A timeout gives no evidence that the owner has stopped.
+    if (deadline.aborted) throw new Error("socket_path_in_use");
     if ((error as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw error;
     const current = lstatSync(path);
     if (stat.ino !== current.ino || stat.dev !== current.dev || !current.isSocket()) throw new Error("socket_path_in_use");
-    unlinkSync(path);
+    return unlinkSync(path);
   } finally { probe.destroy(); }
+  throw new Error("socket_path_in_use");
 }
 
 export async function serveProduct(options: Parameters<typeof startProduct>[0]) {
   const path = join(options.directory, "product.sock");
   if (Buffer.byteLength(path) > 103) throw new Error("socket_path_too_long");
-  const feed = events();
-  const product = await startProduct(options, feed.emit);
+  // Different replay buffers keep private traffic out of personal streams and their cursors.
+  const feed = events(), sessions = events();
+  const product = await startProduct(options, event => {
+    if ("type" in event && event.type === "session_reset") return sessions.emit({ type: "reset" });
+    if (!("type" in event) || event.type !== "peer_message") feed.emit(event);
+    sessions.emit(event);
+  });
   const active = new Set<Promise<unknown>>();
   let stopping: Promise<void> | undefined;
   const server = createServer(async (req, res) => {
@@ -76,7 +94,11 @@ export async function serveProduct(options: Parameters<typeof startProduct>[0]) 
     try {
       if (stopping || req.headers.origin || !req.url?.startsWith("/")) throw new Error("forbidden");
       const url = new URL(req.url, "http://localhost");
-      if (req.method === "GET" && url.pathname === "/events") return feed.watch(res, url.searchParams.get("after"));
+      if (req.method === "GET" && url.pathname === "/events") {
+        const view = url.searchParams.get("view");
+        if (view !== null && view !== "session") throw new Error("invalid_request");
+        return (view ? sessions : feed).watch(res, url.searchParams.get("after"));
+      }
       if (req.method !== "POST" || req.url !== "/") throw new Error("invalid_request");
       const chunks: Buffer[] = [];
       let length = 0;
@@ -113,20 +135,33 @@ export async function serveProduct(options: Parameters<typeof startProduct>[0]) 
 if (import.meta.main) {
   const env = process.env;
   try {
-    const supported = new Set(["PRODUCT_ADDRESS", "PRODUCT_SESSIONS", "PRODUCT_REPLY_SESSIONS"]);
+    const supported = new Set(["PRODUCT_ADDRESS", "PRODUCT_SESSIONS", "PRODUCT_REPLY_SESSIONS",
+      "PRODUCT_PUBLISHER", "PRODUCT_PEER_TURNS", "PRODUCT_ACP_ISOLATION_VERIFIED", "PRODUCT_WORKSPACES",
+      "PRODUCT_WORKSPACE_CATALOG"]);
     if (Object.keys(env).some(key => key.startsWith("PRODUCT_") && !supported.has(key))) {
       throw new Error("invalid_configuration");
     }
     const grants = setting("ACTIONS");
     const budget = setting("RUN_TIMEOUT_MS");
+    if (env.PRODUCT_PEER_TURNS !== undefined && !/^(0|[1-9]\d*)$/.test(env.PRODUCT_PEER_TURNS)) {
+      throw new Error("invalid_peer_turns");
+    }
     const close = await serveProduct({
       directory: dataHome(), instances: JSON.parse(setting("INSTANCES") ?? "{}"),
+      publisher: env.PRODUCT_PUBLISHER,
       owner: env.PRODUCT_ADDRESS,
       sessions: env.PRODUCT_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_SESSIONS),
       replySessions: env.PRODUCT_REPLY_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_REPLY_SESSIONS),
+      peerTurns: env.PRODUCT_PEER_TURNS === undefined ? 0 : Number(env.PRODUCT_PEER_TURNS),
+      acpIsolationVerified: env.PRODUCT_ACP_ISOLATION_VERIFIED === "1",
+      workspaces: env.PRODUCT_WORKSPACES === undefined ? undefined : JSON.parse(env.PRODUCT_WORKSPACES),
+      workspaceCatalog: env.PRODUCT_WORKSPACE_CATALOG === undefined ? undefined : JSON.parse(env.PRODUCT_WORKSPACE_CATALOG),
+      logDirectory: setting("LOG_DIR"),
+      allowControl: setting("ALLOW_CONTROL") === "1" ? () => true : undefined,
+      verifyStop: setting("ALLOW_RECOVERY") === "1" ? () => true : undefined,
       communication: JSON.parse(setting("COMMUNICATION") ?? "{}"),
       grants: grants === undefined ? undefined : JSON.parse(grants),
-      runTimeoutMs: budget ? Number(budget) : undefined,
+      runTimeoutMs: budget === undefined ? undefined : Number(budget),
     });
     const stop = () => void close().catch(() => { process.exitCode = 1; });
     process.once("SIGINT", stop);

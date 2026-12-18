@@ -6,12 +6,28 @@ function valid(value: string) {
   return typeof value === "string" && value.length > 0 && value.isWellFormed() && !value.includes("\0");
 }
 
+export type SessionValidation = {
+  requiredOnOpen: (id: string) => boolean;
+  validate: (binding: Pick<Session, "session_id" | "instance_id" | "cwd">, required: boolean) => boolean;
+};
+
+function decision(read: () => boolean) {
+  try {
+    const result = read();
+    if (typeof result === "boolean") return result;
+    // Never treat a promise as approval or as permission to omit the marker.
+    void Promise.resolve(result).catch(() => {});
+  } catch { /* A failed policy is not a decision. */ }
+  return undefined;
+}
+
 type Options = {
   timeoutMs?: number;
   stopMs?: number;
   observe?: (event: AgentObservation) => void | Promise<void>;
   verifyStop?: (sessionId: string, runId: string, evidence: string) => boolean;
   allowControl?: (session: Session, request: Control) => boolean;
+  validation?: SessionValidation;
 };
 
 export class AgentRuntime {
@@ -25,9 +41,10 @@ export class AgentRuntime {
   readonly #observe: Options["observe"];
   readonly #verifyStop: Options["verifyStop"];
   readonly #allow: Options["allowControl"];
+  readonly #validation?: SessionValidation;
   #closing?: Promise<void>;
 
-  constructor(path: string, instances: ReadonlyMap<string, Adapter>, { timeoutMs = 120_000, stopMs = 5000, allowControl, verifyStop, observe }: Options = {}) {
+  constructor(path: string, instances: ReadonlyMap<string, Adapter>, { timeoutMs = 120_000, stopMs = 5000, allowControl, verifyStop, observe, validation }: Options = {}) {
     if (![timeoutMs, stopMs].every(ms => Number.isInteger(ms) && ms > 0 && ms <= 2 ** 31 - 1)) {
       throw new Error("invalid_timeout");
     }
@@ -36,6 +53,7 @@ export class AgentRuntime {
     this.#timeout = timeoutMs;
     this.#grace = stopMs;
     this.#allow = allowControl;
+    this.#validation = validation;
     this.#verifyStop = verifyStop;
     this.#observe = observe;
   }
@@ -63,7 +81,23 @@ export class AgentRuntime {
     if (this.#closing) throw new Error("runtime_closed");
     const { agent, adapter } = this.describe(instance_id);
     if (![session_id, instance_id, agent, adapter].every(valid)) throw new Error("invalid_binding");
-    return this.#store.open({ session_id, instance_id, agent, adapter, cwd: realpathSync(cwd) });
+    const policy = this.#validation;
+    const required = policy === undefined ? false : decision(() => policy.requiredOnOpen(session_id));
+    if (required === undefined) throw new Error("permission_denied");
+    return this.#store.open({ session_id, instance_id, agent, adapter, cwd: realpathSync(cwd) }, required);
+  }
+
+  requiresValidation(id: string) { return this.#store.requiresValidation(id); }
+
+  #allowed({ session_id, instance_id, cwd }: Session) {
+    const required = this.requiresValidation(session_id);
+    const policy = this.#validation;
+    if (policy === undefined) return !required;
+    return decision(() => policy.validate(Object.freeze({session_id, instance_id, cwd}),required)) === true;
+  }
+
+  #check(session: Session) {
+    if (!this.#allowed(session)) throw new Error("permission_denied");
   }
 
   listSessions() {
@@ -130,10 +164,14 @@ export class AgentRuntime {
   async #connect(session: Session, driver: Adapter, signal: AbortSignal) {
     const id = session.session_id;
     const old = this.#connections.get(id);
-    if (old && !old.ended.aborted) return old;
+    if (old && !old.ended.aborted) {
+      this.#check(session);
+      return old;
+    }
     if (!driver.connect) throw new Error("unsupported");
     if (old) await this.#release(id);
     if (signal.aborted) throw new Error("cancelled");
+    this.#check(session);
     const link = driver.connect(session);
     const cancelled = Promise.withResolvers<never>();
     const abort = () => cancelled.reject(new Error("cancelled"));
@@ -141,6 +179,7 @@ export class AgentRuntime {
     try {
       const ref = await Promise.race([link.start(), cancelled.promise]);
       if (signal.aborted || link.ended.aborted) throw new Error("unavailable");
+      this.#check(session);
       if (ref !== null) this.#store.bind(id, ref);
       this.#connections.set(id, link);
       this.#report("agent.connected", id);
@@ -217,7 +256,8 @@ export class AgentRuntime {
     } else if (run.attachments?.length && !driver.capabilities.attachments) throw new Error("unsupported_attachments");
     const budget = hooks.timeoutMs ?? this.#timeout;
     if (!Number.isInteger(budget) || budget <= 0 || budget > 2 ** 31 - 1) throw new Error("invalid_timeout");
-    const prior = this.#store.start(run);
+    // Preserve duplicate receipts and conflicts. Only a new execution needs approval.
+    const prior = this.#store.start(run, () => this.#check(session));
     if (prior) return { type: "duplicate" as const, ...prior };
 
     const operation = "action" in run ? "agent.control" : "agent.run";
@@ -255,6 +295,7 @@ export class AgentRuntime {
         }
       } else target = driver;
       if (signal.aborted) return { status: "cancelled" };
+      if (!this.#allowed(session)) return { status:"failed", code:"permission_denied" };
       const context: Context = {
         run, session, cancel: cancel.signal, dispose: dispose.signal,
         bind: ref => {
@@ -348,6 +389,7 @@ function connectionError(error: unknown) {
     case "EACCES": case "EPERM": return "permission_denied";
   }
   switch (error instanceof Error && error.message) {
+    case "permission_denied": return "permission_denied";
     case "sdk_missing": return "sdk_missing";
     case "protocol_mismatch": return "protocol_mismatch";
     case "process_exited": return "process_exited";

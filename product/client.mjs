@@ -21,9 +21,12 @@ export function productClient(directory) {
       if (res.statusCode !== 200) throw new Error(data.error);
       return data;
     },
-    /** @param {{after?: string, signal?: AbortSignal}} [options] */
-    async *events({ after, signal } = {}) {
-      const path = after ? "/events?after=" + encodeURIComponent(after) : "/events";
+    /** @param {{after?: string, signal?: AbortSignal, view?: "session"}} [options] */
+    async *events({ after, signal, view } = {}) {
+      const query = new URLSearchParams();
+      if (after) query.set("after", after);
+      if (view !== undefined) query.set("view", view);
+      const path = query.size ? "/events?" + query : "/events";
       const req = request({ socketPath, path, agent: false, signal });
       const response = once(req, "response");
       req.end();

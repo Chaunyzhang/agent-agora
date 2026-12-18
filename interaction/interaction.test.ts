@@ -212,3 +212,29 @@ test("独立进程通过公开接口验证发现、主动发送、受限回复�
     t.diagnostic("same B handle after configuration change: send stored seq 5, reply and discover blocked");
   } finally { await host.stop(); }
 });
+
+test("同向并发按各自调用回传已校验的消息编号，不传正文，不让回调影响动作", async () => {
+  const received: unknown[] = [];
+  const calls: object[] = [];
+  const first = Promise.withResolvers<void>();
+  const handle = createInteraction({ ...unused, async send(from, packet) {
+    if (packet.content === "one") await first.promise;
+    if (packet.content === "unknown") throw new SendError("unconfirmed","r");
+    return { status: "stored", id: "m" + packet.request_id, from,
+      to: packet.content === "wrong" ? "C" : packet.to, request_id: packet.request_id! };
+  } }, { defaults:["send"], authorize(request) { calls.push(request); return request.target === "B"; },
+    onDelivery(request, result) {
+      received.push([calls.indexOf(request), result]);
+      throw new Error("observer");
+    } }).bind("A");
+  const send = (content: string, request_id: string, to = "B") => handle.invoke("send", { to, content, request_id });
+  const slow = send("one","1");
+  assert.equal((await send("two","2")).id,"m2");
+  first.resolve();
+  await slow;
+  assert.deepEqual(received, [[1,{status:"stored",id:"m2"}],[0,{status:"stored",id:"m1"}]]);
+  await assert.rejects(send("unknown","3"), /unconfirmed/);
+  await assert.rejects(send("wrong","4"), /invalid_result/);
+  await assert.rejects(send("blocked","5","D"), /action_denied/);
+  assert.deepEqual(received.slice(2), [[2,{status:"unconfirmed"}],[3,{status:"unconfirmed"}]]);
+});

@@ -17,8 +17,14 @@ export class SessionStore {
       if (!db.location()) throw new Error("disk_database_required");
       // Own recovery as well as writes. Never turn the message database into a runtime store.
       db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
-      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('sessions','runs')").get()) {
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('sessions','runs','session_validation')").get()) {
         throw new Error("wrong_database");
+      }
+      // A previous runtime cannot distinguish protected bindings. Do not
+      // interpret a missing set as "all unprotected", even during restore.
+      const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+      if (table.get("sessions") && !table.get("session_validation") && db.prepare("SELECT 1 FROM sessions LIMIT 1").get()) {
+        throw new Error("validation_migration_required");
       }
       db.exec(`
         CREATE TABLE IF NOT EXISTS sessions (
@@ -26,6 +32,9 @@ export class SessionStore {
           adapter TEXT NOT NULL, cwd TEXT NOT NULL, external_ref TEXT,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           UNIQUE (agent, adapter, instance_id, external_ref)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS session_validation (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(session_id)
         ) STRICT;
         CREATE TABLE IF NOT EXISTS runs (
           run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions,
@@ -49,14 +58,28 @@ export class SessionStore {
     }
   }
 
-  open(binding: Binding): Session {
+  requiresValidation(id: string) {
+    return !!this.#db.prepare("SELECT 1 FROM session_validation WHERE session_id=?").get(id);
+  }
+
+  open(binding: Binding, requireValidation = false): Session {
     const { session_id, instance_id, agent, adapter, cwd } = binding;
-    this.#db.prepare(`INSERT INTO sessions(session_id, instance_id, agent, adapter, cwd)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(session_id, instance_id, agent, adapter, cwd);
-    const session = this.session(session_id);
-    if (session.instance_id !== instance_id || session.agent !== agent || session.adapter !== adapter ||
-        session.cwd !== cwd) throw new Error("session_conflict");
-    return session;
+    this.#db.exec("BEGIN");
+    try {
+      const insert = this.#db.prepare(`INSERT INTO sessions(session_id, instance_id, agent, adapter, cwd)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(session_id, instance_id, agent, adapter, cwd);
+      if (insert.changes && requireValidation) {
+        this.#db.prepare("INSERT INTO session_validation(session_id) VALUES (?)").run(session_id);
+      }
+      const session = this.session(session_id);
+      if (session.instance_id !== instance_id || session.agent !== agent || session.adapter !== adapter ||
+          session.cwd !== cwd || (requireValidation && !this.requiresValidation(session_id))) throw new Error("session_conflict");
+      this.#db.exec("COMMIT");
+      return session;
+    } catch (error) {
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   listSessions() {
@@ -112,7 +135,7 @@ export class SessionStore {
     if (status) throw new Error(status === "running" ? "session_busy" : "session_uncertain");
   }
 
-  start(run: Run | Control) {
+  start(run: Run | Control, beforeInsert?: () => void) {
     // Preserve existing chat hashes. A control cannot collide with a string prompt.
     const payload = "action" in run ? [null, run.action, run.value] :
       [run.input, run.attachments?.map(a => [a.name, a.uri]) ?? [], run.source_id];
@@ -123,6 +146,8 @@ export class SessionStore {
       return this.inspect(run.run_id)!;
     }
     this.assertIdle(run.session_id);
+    if (beforeInsert) beforeInsert();
+    else if (this.requiresValidation(run.session_id)) throw new Error("permission_denied");
     this.#db.prepare(`INSERT INTO runs(run_id, session_id, input_hash, status)
       VALUES (?, ?, ?, 'running')`).run(run.run_id, run.session_id, hash);
   }

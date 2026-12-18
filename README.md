@@ -75,18 +75,31 @@
 | 文件 | 职责 |
 | --- | --- |
 | `agent/contract.ts` | 单次执行、常驻连接、能力声明、控制请求、输出与审批回调 |
-| `agent/runtime.ts` | 每个会话保留一条独立连接，执行与控制互斥，不同会话可以并发 |
+| `agent/runtime.ts` | 按会话管理连接，单个会话的执行与控制互斥，不同会话可以并发 |
 | `agent/session-store.ts` | 用独立的磁盘 SQLite 文件保存会话绑定、输入摘要和执行状态 |
 | `agent/adapters/acp.ts` | 用标准输入输出启动指定的 ACP 程序，协商恢复能力，处理材料引用、单次工具审批和取消 |
-| `agent/adapters/claude-sdk.ts` | 调用官方 SDK，按外部会话 ID 续聊，合并流式预览和最终正文。关闭内置工具，不接受附件 |
+| `agent/adapters/claude-sdk.ts` | 调用官方 SDK，按外部会话 ID 续聊，合并流式预览和最终正文。默认关闭内置工具，不接受附件 |
 | `agent/adapters/child.ts` | 只回收适配器创建的进程。POSIX 使用独立进程组，Windows 仅回收直接子进程 |
 | `agent/adapters/environment.ts` | 子进程只继承基本运行环境和调用方明确提供的专用变量 |
 | `agent/gateway-client.ts` | 提供独立的网关读写操作，以及可选的点对点回复组合 |
 
+### 启动配置、进程与会话
+
+| 名称 | 标识与职责 |
+|---|---|
+| Agent 品牌与接入方式 | `agent` 标明品牌，`adapter` 选择接入协议或 SDK。 |
+| Agent 启动配置 | `instance_id` 是 Hubdek 查找一组接入参数的编号。多个会话可共用一组配置。 |
+| 系统进程 | 由操作系统分配 PID。会话可以跨进程重启恢复，多个 Codex 会话也可能共用一个进程。 |
+| 内部会话 | `session_id` 由 Hubdek 管理，关联启动配置编号、品牌、接入方式和登记时的实际工作目录 `cwd`。 |
+| 外部会话引用 | 适配器登记 `external_ref`，用于向外部 Agent 请求恢复。实际能否恢复取决于外部程序。 |
+| 一次执行 | `run_id` 标识一次模型调用或控制操作。同一会话可先后执行多次。 |
+
+`runtime.open` 重新登记同一会话时，绑定字段不一致会报 `session_conflict`。`describe` 找不到配置时返回 `instance_missing`。运行管理按已登记的 `instance_id` 选取适配器，此时找不到该启动配置，或品牌、接入方式与登记不符，会返回 `instance_mismatch`。同编号背后的账号或启动命令变化无法靠这些字段识别。换启动配置、账号或工作目录时，调用方应新建会话。外部程序可能自行保留历史。
+
 ### 连接与控制
 
 - `runtime.open` 登记绑定。`runtime.status(session_id)` 只读查询，返回连接状态、执行状态、恢复能力及已发现的操作。读取状态不启动程序。
-- `await runtime.start(session_id)` 可预先连接，也可让 `run` 按需连接。ACP 每个会话保持一条进程连接，Claude SDK 保留一个流式输入的 Query。只实现 `execute` 的适配器仍按次执行。
+- `await runtime.start(session_id)` 可预先连接，也可让 `run` 按需连接。ACP 按会话区分连接，符合共享条件的 Codex 会话可以复用同一个 ACP 进程。Claude SDK 为每个已连接会话保留一个流式输入的 Query。只实现 `execute` 的适配器仍按次执行。
 - 空闲时等待输入，不轮询。已确认取消只结束该轮。空闲连接断开后，下次执行用原生会话号恢复，无法恢复时明确失败。失联时已经提交但结局不明的工作不自动重发。
 - `await runtime.release(session_id)` 释放指定连接，保留绑定与执行记录。运行中的会话先取消并等待结果。退出宿主前用 `await runtime.close()` 等待所有连接回收并释放运行库。
 - 控制操作需要显式配置 `allowControl(session, request)` 并同步返回 `true`。默认拒绝。先查看 `status` 的 `actions`，再针对已连接、空闲的会话调用 `await runtime.control({session_id, run_id, action: "model", value})`。值从该操作的 `values` 中选取，作用于后续执行。重连后以外部程序报告的模型为准。
@@ -123,7 +136,6 @@ try {
 }
 ```
 
-- `instance_id` 对应调用方配置的一套接入参数。品牌 `agent`、接入方式 `adapter`、实例与工作目录都固定在内部 `session_id` 上。外部会话号 `external_ref` 由适配器登记。换实例、账号或目录时使用新的会话，旧会话不能悄悄改绑。外部程序可能自行保留会话历史。
 - `runtime.describe(instance_id)` 给出适配器支持的能力，ACP 的恢复还要看对方协商结果。可直接调用 `runtime.run`，或给 `replyOnce` 传入第三个参数 `{ onEvent, approve }`。只有 ACP 主动请求授权且回调明确同意才返回单次允许。外部程序自身已有的工具权限仍由它的配置控制。请只使用受信任的接入配置，不要将网关凭证传给适配器。
 - `sessions` 保存绑定，`runs` 保存执行编号、输入摘要、时间、状态与错误码。运行库由一个运行程序独占，不写入问题、回复、流式片段或凭证。相同编号和输入返回 `duplicate` 与已有状态，编号冲突报 `run_conflict`。摘要包含来源消息编号和材料引用。网关连接程序只读取原消息正文，不解释 `meta`。
 - `runtime.cancel(run_id)` 返回是否发起了停止请求。收到停止回执才将已生成的部分作为 `cancelled` 正文提交。结果不确定时记为 `unknown`，包括失联、等待到期和运行中退出后重启。通过 `runtime.inspect(run_id)` 核查。`released_at` 为空时会话仍被占用，已确认停止后允许新执行。旧 `run_id` 始终只返回原回执。关闭前须等待执行结束。
@@ -179,7 +191,7 @@ node agent/contact.ts send '{"to":"B","content":"你好","request_id":"greeting-
 
 为每个后台分配独立的套接字路径。重启时，只有当前用户的套接字明确拒绝连接（`ECONNREFUSED`）、后台已取得应用库独占锁、复查仍为同一文件时，才会清理残留的套接字。活跃监听、探测超时、普通文件和符号链接均按路径冲突处理。
 
-`HUBDEK_INSTANCES` 是后台启动时提供的实例配置，键为 `instance_id`。不配置时可启动空后台。下面的示例要求本机已安装并登录要使用的 Agent，`codex-acp` 可从 PATH 执行，也可将 `command` 设为绝对路径。
+`HUBDEK_INSTANCES` 是 [Agent 启动配置](#启动配置进程与会话)的集合，键为 `instance_id`。不配置时可启动空后台。下面的示例要求本机已安装并登录要使用的 Agent，`codex-acp` 可从 PATH 执行，也可将 `command` 设为绝对路径。
 
 ```sh
 export HUBDEK_INSTANCES='{"local":{"adapter":"acp","agent":"codex","command":"codex-acp","args":[],"env":{"INITIAL_AGENT_MODE":"read-only"}},"claude":{"adapter":"claude-sdk"}}'
@@ -204,18 +216,18 @@ npm run --silent app -- stop '{"session_id":"B"}'
 - `open` 登记固定的会话绑定，`list` 列出运行库中全部会话，`status` 接受 `session_id`。只有加入通信的会话出现在其他成员的 `discover` 里。使用 `configure` 修改部分设置，传 `title: null` 恢复无标题。已加入的会话将标题提供给通信发现。
 - 受信管理端可用 `status '{"session_id":"A","include_cwd":true}'` 或 `app.status("A", { includeCwd: true })` 查看登记时的工作目录。查询不会启动会话。默认状态、会话列表和事件快照都省略该路径。
 - `auto_start` 只控制后台启动时的行为。手动启动后保持运行，手动停止保留设置及通信成员资格。关闭 `join_communication` 会退出通信。切换加入状态需要重新加载 MCP 工具，空闲且可恢复时后台自动重连，忙碌或不支持恢复时会明确报错。改标题不需要重连。
-- `watch` 推送初始快照和逐行 JSON 事件。`changed` 的 `reason` 区分 `opened`、`settings`、`connection`、`disconnected`、`inbox_closed`、`execution_started`、`execution_finished` 和 `recovered`。状态由 `status` 查询，执行开始和结束分开通知，重复提交和未变更的设置不重复推送。`received` 含消息 ID、序号和补收标记。使用 `read` 并传入 `session_id` 与 `message_id` 查询收件正文。离线成员的信件保存在网关，启动时先补收再实时订阅。应用的游标只记录收件进度，查询、补收和流式片段均不授权执行。
+- `watch` 推送初始快照和逐行 JSON 事件。`changed` 的 `reason` 区分 `opened`、`settings`、`connection`、`disconnected`、`inbox_closed`、`execution_started`、`execution_finished` 和 `recovered`。状态由 `status` 查询，执行开始和结束分开通知，重复提交和未变更的设置不重复推送。`received` 含消息 ID、序号和补收标记。使用 `read` 并传入 `session_id` 与 `message_id` 查询收件正文。离线成员的正式消息保存在网关，启动时先补收再实时订阅。应用的游标只记录收件进度，查询、补收和流式片段均不授权执行。
 - `run` 对已启动的会话显式发起一次模型调用，参数为 `session_id`、唯一的 `run_id` 和 `input`。ACP 请求审批时，`allow_communication: true` 仅放行本次调用中该会话的通信工具入口。Claude SDK 在加入通信时按会话挂载工具。两条路径都要通过实际动作和目标检查。ACP 的本机工具由外部 Agent 及其权限配置管理。
-- Claude SDK 内置工具默认关闭。实例可以在 `native_tools` 列出 `Read`、`Glob`、`Grep`、`Write`、`Edit`、`Bash` 的子集。管理 CLI 还要为每次 `run` 设置 `allow_native_tools`，例如 `["Read"]`。仅两边都列出的名字可用，通信授权不授予文件和命令权限。嵌入时用 `app.run` 的 `approve` 根据当前会话、执行编号、工具和具体参数逐次审批。宿主未批准、审批异常或请求被取消都拒绝执行。自建适配器使用 `nativeTools`。SDK 的 MCP 预授权与此分开。
+- Claude SDK 内置工具默认关闭。启动配置可以在 `native_tools` 列出 `Read`、`Glob`、`Grep`、`Write`、`Edit`、`Bash` 的子集。管理 CLI 还要为每次 `run` 设置 `allow_native_tools`，例如 `["Read"]`。仅两边都列出的名字可用，通信授权不授予文件和命令权限。嵌入时用 `app.run` 的 `approve` 根据当前会话、执行编号、工具和具体参数逐次审批。宿主未批准、审批异常或请求被取消都拒绝执行。自建适配器使用 `nativeTools`。SDK 的 MCP 预授权与此分开。
 - 工具名授权没有限定目录、文件和命令内容。特别是 `Bash` 能执行本机命令，仅可在受信环境显式开启。需要限制文件或命令范围时，配合系统隔离与按参数审批。
-- 管理 CLI 的 `describe` 接受 `instance_id`，返回实例声明的能力。`status` 接受 `session_id`，返回当前连接协商的 `resume` 与 `actions`。列表不包含模型选项。控制默认关闭。在受信后台设置 `HUBDEK_ALLOW_CONTROL=1` 或嵌入时提供 `allowControl`。示例为 `node application/api.ts control '{"session_id":"A","run_id":"change-1","control":"model","value":"模型选项"}'`。从会话的可用值中选取模型。原生压缩用 `"control":"compact"` 并省略 `value`。命令体的 `action` 留给管理接口路由。两种操作均登记执行编号、遵守会话互斥，且只在收到完成回执时退出 0。
-- 设置 `HUBDEK_RUN_TIMEOUT_MS` 或 `startApplication({…, runTimeoutMs})` 调整普通执行时限，单次 `run` 传 `timeout_ms` 覆盖。取值 1 到 2147483647 毫秒，默认 120000，不影响预热握手。管理端可传本次输入的 `attachments` 数组，每项为 `{name, uri}`。原生接入不支持时返回 `unsupported_attachments`。不会在消息之间转移附件。
+- 管理 CLI 的 `describe` 接受 `instance_id`，返回该启动配置对应的适配器声明的能力。`status` 接受 `session_id`，返回当前连接协商的 `resume` 与 `actions`。列表不包含模型选项。控制默认关闭。在受信后台设置 `HUBDEK_ALLOW_CONTROL=1` 或嵌入时提供 `allowControl`。示例为 `node application/api.ts control '{"session_id":"A","run_id":"change-1","control":"model","value":"模型选项"}'`。从会话的可用值中选取模型。原生压缩用 `"control":"compact"` 并省略 `value`。命令体的 `action` 留给管理接口路由。两种操作均登记执行编号、遵守会话互斥，且只在收到完成回执时退出 0。
+- 设置 `HUBDEK_RUN_TIMEOUT_MS` 或 `startApplication({…, runTimeoutMs})` 调整普通执行时限，单次 `run` 传 `timeout_ms` 覆盖。取值为 1 到 2147483647 之间的整数毫秒，不影响预热握手。`npm run app` 和 `npm run product` 均在未设置时默认使用 120000 毫秒。显式传入空串或超出范围的值会以 `invalid_timeout` 拒绝启动。使用默认值时请移除该环境变量。管理端可传本次输入的 `attachments` 数组，每项为 `{name, uri}`。原生接入不支持时返回 `unsupported_attachments`。不会在消息之间转移附件。
 - `stream: true` 配合 `include_activity: true` 可在预览中接收 `tool`、`permission`、`usage` 事件。活动出现前先送出缓存文本，最终正文保持原样。事件不带工具参数，供调用方决定展示方式。
 - 受信的管理程序可用 `cancel` 同时指定 `session_id` 和原调用的 `run_id`。`requested: true` 仅表示已请求中止，仍需等待原 `run` 的回执并确认会话已解除占用。`stop` 仍用于关闭空闲会话。Agent 的 MCP 工具没有取消权限。
-- `status` 的 `last_run` 记录最近一次执行。连接空闲与执行成功是两回事。管理 CLI 的 `run` 仅在本次或原回执的状态为 `completed` 时退出 0，流式和普通请求一致。启动失败时观察事件 `agent.connect_failed` 会记录原因码，例如 `command_not_found`、`permission_denied`、`process_exited`、`protocol_mismatch`。日志不含命令参数或原始错误。
+- `status` 的 `last_run` 记录最近一次执行。连接空闲与执行成功是两回事。管理 CLI 的 `run` 仅在本次或原回执的状态为 `completed` 时退出 0，流式和普通请求一致。启动失败时观察事件 `agent.connect_failed` 会记录原因码，例如 `command_not_found`、`permission_denied`、`process_exited`、`protocol_mismatch`。其中 `permission_denied` 指操作系统拒绝访问（`EACCES` 或 `EPERM`）。应用授权拒绝使用 `forbidden`。日志不含命令参数或原始错误。
 - 宿主异常退出，且无法自动核实旧执行停止时，保留占用。只有管理者已从外部确认旧执行停止，才可在启动后台时显式开启 `HUBDEK_ALLOW_RECOVERY=1` 并调用 `confirm_stopped`，传原 `session_id`、原 `run_id`、`verified_stopped: true` 和 `evidence`（核实记录编号，只用字母数字开头及字母数字、点、横线、下划线、冒号，至多 128 字符）。不要填入密钥。该开关信任私有套接字的操作者，不自动证明远端任务已停。嵌入宿主可提供 `verifyStop` 严格校验。成功只写入 `release_ref` 和 `released_at`，结果保留 `unknown`。无法核实时请保持占用。
 - 人工确认成功写入运行库后，运行时发出一次 `agent.recovery_confirmed` 观察事件。启用 `HUBDEK_LOG_DIR` 可在运行日志中查看该事件，原执行状态仍为 `unknown`。核实依据只存入运行库。拒绝或重复确认不会产生成功事件。
-- 使用同一目录和实例配置重启。实例配置、临时凭证及连接状态均不写入设置表。单个会话恢复失败时检查该行的 `error`，其余会话仍可使用。排除订阅故障后可显式再次 `start`。如需记录运行事件可设置 `HUBDEK_LOG_DIR`。
+- 使用同一数据目录和启动配置重启。启动配置、临时凭证及连接状态均不写入设置表。单个会话恢复失败时检查该行的 `error`，其余会话仍可使用。排除订阅故障后可显式再次 `start`。如需记录运行事件可设置 `HUBDEK_LOG_DIR`。
 
 ### 独立读者、独立地址与通信范围
 

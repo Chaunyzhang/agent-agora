@@ -35,6 +35,48 @@ async function prompt(app: Application, id: string, input: string) {
   return result.text;
 }
 
+test("宿主只读凭据 · 双向查询、动态撤权、无发送或预览权，既有凭据不扩权", local, async t => {
+  const directory = temp(t);
+  const visible = new Set(["A"]);
+  const historyReader = { token: randomUUID(), allows: (id: string) => visible.has(id) };
+  const communication = { clients: [{ token: randomUUID(), read: ["A"] }] };
+  assert.throws(() => applicationAccess({ clients: [{ token: historyReader.token, read: [] }] }, historyReader),
+    /invalid_communication/);
+  const app = await startApplication({ directory, instances, communication, historyReader });
+  t.after(() => app.close());
+  for (const id of ["A", "B"]) {
+    app.open(id, "local", directory);
+    await app.configure(id, { join_communication: true });
+  }
+  await app.send("A", { to:"B", content:"one" });
+  await app.send("B", { to:"A", content:"two" });
+  async function client(token: string) {
+    const ws = new WebSocket(app.gateway().url, { headers: { Authorization: "Bearer " + token } });
+    await once(ws, "open");
+    t.after(() => ws.terminate());
+    return async (packet: object) => {
+      const result = once(ws, "message");
+      ws.send(JSON.stringify({type:"read", ...packet}));
+      return JSON.parse(String((await result)[0]));
+    };
+  }
+  const reader = await client(historyReader.token), inboxClient = await client(communication.clients[0].token);
+  assert.equal((await reader({ from:"A" })).messages[0].content, "one");
+  assert.equal((await reader({ to:"A" })).messages[0].content, "two");
+  assert.equal((await inboxClient({ from:"A" })).code, "forbidden");
+  assert.equal((await reader({ to:"B" })).code, "forbidden");
+  assert.equal((await reader({ type:"send", id:"forged", to:"A", content:"x" })).code, "forbidden");
+  assert.equal((await reader({ type:"subscribe", to:"A", live:true })).code, "forbidden");
+  assert.equal((await reader({ type:"publish", to:"A", data:"x" })).code, "forbidden");
+  visible.clear();
+  assert.equal((await reader({ from:"A" })).code, "forbidden");
+  assert.equal((await reader({ to:"A" })).code, "forbidden");
+  visible.add("B");
+  assert.equal((await reader({ to:"B" })).messages.length, 1);
+  assert.equal((await inboxClient({ to:"A" })).messages.length, 1);
+  assert.ok(app.list().every(row => !row.connected));
+});
+
 test("全量会话列表从运行库读取，旧会话无设置也可见，查询不启动进程", local, async t => {
   const directory = temp(t);
   const runtime = new AgentRuntime(join(directory, "runtime.sqlite3"), new Map([["local", acp(profile)]]));
