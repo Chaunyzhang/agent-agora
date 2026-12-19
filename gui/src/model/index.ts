@@ -24,6 +24,11 @@ export { failureCode } from "./failure.ts";
 // 各种视图共用的规则。组件只负责绘制，判断都在这里。
 export { directoryView } from "./rules/directory.ts";
 export type { DirectoryQuery, DirectoryView } from "./rules/directory.ts";
+export {
+  allContacts, branches, categoryNode, categoryTitle, inCategory, knownCategory, nodeCategory, starredContacts, subtree,
+  treeGroups,
+} from "./rules/organization.ts";
+export type { Branch, TreeGroup } from "./rules/organization.ts";
 export { evidenceView } from "./rules/evidence.ts";
 export type { EvidenceView } from "./rules/evidence.ts";
 export { executing } from "./rules/execution.ts";
@@ -41,8 +46,8 @@ export { workspaceProblem, workspaceStatus, workspaceSummary } from "./rules/wor
 export type {
   ActivityAttempt, Appearance, AppearanceId, AppearancePage, StoredAppearance,
   Contact, ControlAction, ControlName, ControlResult, Cursor, ExecutionChange, FailureCode, LocalHost, LocalProfile,
-  Message, PeerLink, PeerPermissions, PendingPage, PendingRequest, PermissionAction, PermissionEndpoint, Policy,
-  Profile, RecoveryOperation, RequestActivity, RestrictionChange, RunRecord, SendIntent, SessionInspection,
+  Message, Organization, OrganizationNode, PeerLink, PeerPermissions, PendingPage, PendingRequest, PermissionAction,
+  PermissionEndpoint, Policy, Profile, RecoveryOperation, RequestActivity, RestrictionChange, RunRecord, SendIntent, SessionInspection,
   SessionSettings, SessionSettingsPatch, SessionSettingsValues, Turn, TurnsChange, TurnStatus, WorkspaceAddition,
   WorkspaceCatalog, WorkspaceChoice, WorkspaceState,
 } from "../desktop/contract.ts";

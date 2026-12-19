@@ -122,6 +122,33 @@ aside .search {
   font-size: 13px;
 }
 
+/* 组织部门：按层级缩进，名称过长时截断。 */
+.branches {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.branches h2 {
+  margin: 0 22px 4px;
+  color: var(--soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.groups .branch {
+  height: 38px;
+  padding-inline-start: calc(12px + attr(data-depth type(<integer>), 0) * 16px);
+}
+
+.branch strong {
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
 .conversation[aria-current]:not([aria-current='false']),
 .groups button[aria-current]:not([aria-current='false']) {
   color: var(--accent);
@@ -173,5 +200,27 @@ aside .search {
   .groups button span,
   .groups svg {
     display: none;
+  }
+
+  /* 窄窗时部门接在两个固定分类后面横排，不再缩进。部门多时这一排横向滚动。 */
+  .groups {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .branches {
+    flex-direction: row;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .branches h2 {
+    display: none;
+  }
+
+  .groups .branch {
+    height: auto;
+    padding-inline: 8px;
   }
 }

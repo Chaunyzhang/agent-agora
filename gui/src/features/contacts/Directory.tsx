@@ -1,6 +1,6 @@
 import { memo, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { directoryView, presence } from "../../model/index.ts";
+import { categoryNode, categoryTitle, directoryView, presence, treeGroups } from "../../model/index.ts";
 import type { Contact, createSessions } from "../../model/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { ScrollList } from "../../ui/ScrollList.tsx";
@@ -13,11 +13,12 @@ type Sessions = ReturnType<typeof createSessions>;
 
 export interface ContactDirectoryProps {
   /** 联系人目录、正在处理的管理操作和星标。模型原地更新，由上层在变更后重新绘制。 */
-  sessions: Pick<Sessions, "contacts" | "busy" | "manage">;
+  sessions: Pick<Sessions, "contacts" | "nodes" | "busy" | "manage">;
   /** 不在通讯录入口或已打开对话时隐藏。隐藏期间保留筛选条件和列表位置。 */
   hidden: boolean;
   online: boolean;
-  starredOnly: boolean;
+  /** 当前分类：全部、星标或某个部门，已按当前组织核对过。 */
+  category: string;
   /** 每次选择分类递增一次。变化后清空搜索和筛选并回到顶部。 */
   epoch: number;
   /** 后台未连接时列表里的说明，与侧栏底部的连接状态一致。 */
@@ -26,7 +27,10 @@ export interface ContactDirectoryProps {
   createTitle: string;
   /** 已连接且已有会话时，不再提示本机接入。 */
   localHidden: boolean;
-  /** 联系人的排法：list 逐行列出，cards 排成卡片。其他值按列表显示。换视图不清空搜索和筛选。 */
+  /**
+   * 联系人的排法：list 逐行列出，cards 排成卡片，tree 按部门树分组。其他值按列表显示。
+   * 换视图不清空搜索和筛选。没有部门时树状视图与列表相同。
+   */
   view: string;
   onOpen: (id: string) => void;
   onCreate: () => void;
@@ -47,11 +51,13 @@ interface RowProps {
   busy: boolean;
   onOpen: (id: string) => void;
   onManage: Sessions["manage"];
+  /** 树状视图里标出部门负责人。 */
+  role?: string | undefined;
 }
 
 // 一行对应一个联系人。按 contact_id 复用，状态推送到达时原按钮保留焦点和进行中的点击。
 // 星标和打开聊天互不联动。
-const PersonRow = memo(function PersonRow({ item, online, busy, onOpen, onManage }: RowProps): ReactElement {
+const PersonRow = memo(function PersonRow({ item, online, busy, onOpen, onManage, role }: RowProps): ReactElement {
   const { label, running, title } = presence(item, online);
   const star = item.starred ? "取消星标" : "添加星标";
   return (
@@ -63,6 +69,7 @@ const PersonRow = memo(function PersonRow({ item, online, busy, onOpen, onManage
       </button>
       <button type="button" className="open" onClick={() => onOpen(item.contact_id)}>
         <strong>{item.name}</strong>
+        {role ? <small className="role">{role}</small> : null}
         <Status label={label} running={running} title={title} />
       </button>
     </div>
@@ -93,7 +100,7 @@ const PersonCard = memo(function PersonCard({ item, online, busy, onOpen, onMana
 
 // 通讯录入口的内容区：当前分类下的联系人，可按名称搜索、按运行状态筛选。
 export const ContactDirectory = dormant(function ContactDirectory({
-  sessions, hidden, online, starredOnly, epoch, offline, createBlocked, createTitle, localHidden, view,
+  sessions, hidden, online, category, epoch, offline, createBlocked, createTitle, localHidden, view,
   onOpen, onCreate, onLocal,
 }: ContactDirectoryProps): ReactElement {
   const [stored, setStored] = useState<Filters>({ epoch, text: "", running: "" });
@@ -104,8 +111,9 @@ export const ContactDirectory = dormant(function ContactDirectory({
     setStored(filters);
   }
   const wanted = filters.running;
+  const { nodes } = sessions;
   const { matches, empty } = directoryView(sessions.contacts.values(),
-    { starredOnly, text: filters.text, running: wanted, online, offline });
+    { category, nodes, text: filters.text, running: wanted, online, offline });
   // 筛选值从元素上读。真实选择和脚本改值后派发的 change（无论是否冒泡）都走同一条路。
   const select = useRef<HTMLSelectElement>(null);
   const pick = (): void => {
@@ -113,13 +121,29 @@ export const ContactDirectory = dormant(function ContactDirectory({
     if (running !== undefined) setStored(current => (current.running === running ? current : { ...current, running }));
   };
   useElementEvent(select, "change", pick);
-  const cards = view === "cards";
-  const Person = cards ? PersonCard : PersonRow;
+  const layout = view === "cards" || view === "tree" ? view : "list";
+  const Person = layout === "cards" ? PersonCard : PersonRow;
+  const person = (item: Contact, role?: string): ReactElement => (
+    <Person key={item.contact_id} item={item} online={online} busy={sessions.busy.has(item.contact_id)}
+      onOpen={onOpen} onManage={sessions.manage} role={role} />
+  );
+  // 树状视图：部门标题之下列出本部门成员，负责人在前。只有一组且不属于任何部门时不加标题，与列表相同。
+  let rows: ReactElement[];
+  if (layout === "tree") {
+    const groups = treeGroups(matches, nodes, categoryNode(category));
+    rows = groups.map(({ branch, members }) => (
+      <div key={branch?.node.id ?? ""} className="branch-group" data-node={branch?.node.id}
+        data-depth={branch?.depth ?? 0}>
+        {branch || groups.length > 1 ? <h3>{branch?.node.name ?? "未分组"}</h3> : null}
+        {members.map(item => person(item, item.lead ? "负责人" : undefined))}
+      </div>
+    ));
+  } else rows = matches.map(item => person(item));
 
   return (
-    <section id="directory" className="panel directory" data-view={cards ? "cards" : "list"} hidden={hidden}>
+    <section id="directory" className="panel directory" data-view={layout} hidden={hidden}>
       <header>
-        <h2 id="category">{starredOnly ? "星标联系人" : "全部联系人"}</h2>
+        <h2 id="category">{categoryTitle(category, nodes)}</h2>
         <button type="button" className="primary create" title={createTitle} disabled={createBlocked}
           onClick={onCreate}>
           <Icon name="plus" />
@@ -142,11 +166,8 @@ export const ContactDirectory = dormant(function ContactDirectory({
         本机接入与诊断
       </button>
       <ScrollList id="people" className="people" shown={!hidden}
-        scope={[epoch, starredOnly, filters.text.trim().toLowerCase(), wanted].join("\n")} empty={empty}>
-        {matches.map(item => (
-          <Person key={item.contact_id} item={item} online={online} busy={sessions.busy.has(item.contact_id)}
-            onOpen={onOpen} onManage={sessions.manage} />
-        ))}
+        scope={[epoch, category, filters.text.trim().toLowerCase(), wanted].join("\n")} empty={empty}>
+        {rows}
       </ScrollList>
     </section>
   );

@@ -7,7 +7,7 @@ import { backgroundSource } from "../desktop/client.ts";
 import { Chat } from "../features/chat/index.ts";
 import { SessionPanels, TurnLimit } from "../features/sessions/index.ts";
 import { LocalSetup } from "../features/settings/index.ts";
-import { hint } from "../model/index.ts";
+import { allContacts, hint, knownCategory } from "../model/index.ts";
 import type { createOperations, createSessions, Turn } from "../model/index.ts";
 import { Notice } from "../ui/Notice.tsx";
 import { Navigation } from "./Navigation.tsx";
@@ -96,9 +96,9 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   const back = useCallback((): void => {
     flushSync(() => state.clearSelection());
   }, [state]);
-  const changeCategory = useCallback((starredOnly: boolean): void => {
+  const changeCategory = useCallback((category: string): void => {
     flushSync(() => {
-      view.chooseCategory(starredOnly);
+      view.chooseCategory(category);
       state.clearSelection();
     });
   }, [state, view]);
@@ -116,7 +116,7 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   // 新会话创建成功：回到通讯录的全部联系人并打开它。创建窗口此时可能还没关，焦点等这一轮结束后再移。
   const created = useCallback((id: string): void => {
     view.closeCreate();
-    view.chooseCategory(false);
+    view.chooseCategory(allContacts);
     state.switchEntry(directoryPage);
     state.select(id);
     queueMicrotask(focusChat);
@@ -130,7 +130,7 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   // 本机接入完成：回到通讯录的全部联系人，从列表开始。
   const connected = useCallback((): void => {
     view.showLocal(false);
-    view.chooseCategory(false);
+    view.chooseCategory(allContacts);
     state.switchEntry(directoryPage);
     state.clearSelection();
   }, [state, view]);
@@ -154,7 +154,8 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
     sessions, online, connection, createBlocked, createTitle, localHidden,
     selectedId: nav.selected[id] ?? null,
     chatOpen: id === nav.entry && !!item,
-    starredOnly: shown.starredOnly,
+    // 组织重新读取后部门可能已不存在，这时回到全部联系人。
+    category: knownCategory(shown.category, sessions.nodes),
     epoch: shown.epoch,
     view: look.appearance.pages[id]?.view ?? pageOf(id).views[0]?.id ?? "",
     openChat, create, openLocal, switchEntry, changeCategory,

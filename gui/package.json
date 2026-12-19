@@ -20,7 +20,9 @@
     "pretest:skins": "npm run build",
     "test:skins": "electron skins.renderer.cjs",
     "pretest:views": "npm run build",
-    "test:views": "electron views.renderer.cjs"
+    "test:views": "electron views.renderer.cjs",
+    "pretest:organization": "npm run build",
+    "test:organization": "electron organization.renderer.cjs"
   },
   "dependencies": {
     "react": "^19.0.0",

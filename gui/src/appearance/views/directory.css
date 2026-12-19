@@ -174,6 +174,31 @@ main .panel > header {
   right: 6px;
 }
 
+/* ---------- 通讯录树状视图 ---------- */
+
+/* 每个部门一组，按层级缩进。 */
+.branch-group {
+  padding-inline-start: calc(attr(data-depth type(<integer>), 0) * 20px);
+}
+
+.branch-group h3 {
+  margin: 14px 0 2px;
+  padding-inline-start: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.role {
+  flex: none;
+  margin-inline-end: auto;
+  padding: 1px 6px;
+  border-radius: var(--round);
+  color: var(--accent);
+  font-size: 12px;
+  background: var(--pale);
+}
+
 /* 加入通信、控制等描边小按钮 */
 .power {
   min-width: 62px;

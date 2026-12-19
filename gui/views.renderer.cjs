@@ -102,7 +102,7 @@ exercise(op => {
   await openSettings();
   assert.equal(await read(() => document.querySelector("label[for$='view']").textContent), "通讯录页视图");
   assert.deepEqual(await read(() => Array.from(document.querySelectorAll("[data-testid='appearance-view'] option"),
-    option => [option.value, option.textContent])), [["list", "列表"], ["cards", "卡片"]]);
+    option => [option.value, option.textContent])), [["list", "列表"], ["cards", "卡片"], ["tree", "树状"]]);
   await read(() => { window.kept = { people: document.querySelector("#people"), search: document.querySelector("#find-contact") }; });
   await pickView("cards");
 

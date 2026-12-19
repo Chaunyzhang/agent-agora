@@ -21,7 +21,8 @@ export interface PageContext {
   selectedId: string | null;
   /** 本页面当前是否打开着对话。 */
   chatOpen: boolean;
-  starredOnly: boolean;
+  /** 通讯录当前分类，已按当前组织核对过。 */
+  category: string;
   epoch: number;
   /** 本页面当前采用的视图编号。没有保存过选择时是本页面的默认视图。 */
   view: string;
@@ -29,7 +30,7 @@ export interface PageContext {
   create(): void;
   openLocal(): void;
   switchEntry(entry: string): void;
-  changeCategory(starredOnly: boolean): void;
+  changeCategory(category: string): void;
 }
 
 /** 页面登记的一种视图。同一页面的各种视图显示同一份数据，只是排法不同。 */
@@ -78,14 +79,14 @@ export const pages: readonly PageDefinition[] = [
     label: "通讯录",
     icon: "book",
     opens: "content",
-    views: [{ id: "list", label: "列表" }, { id: "cards", label: "卡片" }],
+    views: [{ id: "list", label: "列表" }, { id: "cards", label: "卡片" }, { id: "tree", label: "树状" }],
     side: (c, hidden) => (
-      <ContactGroups sessions={c.sessions} hidden={hidden} starredOnly={c.starredOnly}
+      <ContactGroups sessions={c.sessions} hidden={hidden} category={c.category}
         onCategory={c.changeCategory} />
     ),
     content: (c, hidden) => (
       <ContactDirectory sessions={c.sessions} hidden={hidden || c.chatOpen} online={c.online}
-        starredOnly={c.starredOnly} epoch={c.epoch} offline={c.connection} createBlocked={c.createBlocked}
+        category={c.category} epoch={c.epoch} offline={c.connection} createBlocked={c.createBlocked}
         createTitle={c.createTitle} localHidden={c.localHidden} view={c.view} onOpen={c.openChat}
         onCreate={c.create} onLocal={c.openLocal} />
     ),

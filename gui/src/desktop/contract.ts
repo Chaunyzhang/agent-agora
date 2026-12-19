@@ -43,6 +43,10 @@ export interface Contact {
   can_join?: boolean;
   running_request_id?: string | null;
   interrupting_for?: string | null;
+  /** 所在部门。组织成员才有这一项，平铺时为 null。 */
+  node?: string | null;
+  /** 是部门负责人。 */
+  lead?: boolean;
 }
 
 export interface Profile {
@@ -56,10 +60,26 @@ export interface Policy {
   peer_turns?: number;
 }
 
+/** 组织里的一个部门。 */
+export interface OrganizationNode {
+  id: string;
+  name: string;
+  parent: string | null;
+  order: number;
+}
+
+/** 后台配置的组织。平铺时 nodes 为空。 */
+export interface Organization {
+  template: string;
+  nodes: OrganizationNode[];
+}
+
 export interface Directory {
   contacts: Contact[];
   profiles: Profile[];
   policy?: Policy | null;
+  /** 没有配置组织时不出现。 */
+  organization?: Organization;
 }
 
 export type TurnStatus =
