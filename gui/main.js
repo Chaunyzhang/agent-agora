@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol } from "electron";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { productClient } from "../product/client.mjs";
 import { createLocalLauncher } from "../product/local-launch.mjs";
 import { appearanceStore } from "./appearance-store.js";
+import { backgroundScheme, backgroundStore } from "./background-store.js";
 import { localAccess } from "./local-access.js";
 import { configureDesktop, desktopHome } from "./startup.js";
 
@@ -107,6 +108,26 @@ function appearanceHandler(channel, run) {
 }
 appearanceHandler("appearance-read", appearance.read);
 appearanceHandler("appearance-save", appearance.save);
+
+// 聊天背景图片。系统文件窗口在主进程打开，图片复制进用户目录，页面只拿到编号。
+const backgrounds = backgroundStore(() => app.getPath("userData"));
+ipcMain.handle("appearance-background", async event => {
+  if (!local(event)) return { error: "forbidden" };
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  if (!parent) return { error: "forbidden" };
+  try {
+    const id = await backgrounds.pick(async () => {
+      const selection = await dialog.showOpenDialog(parent, {
+        title: "选择聊天背景图片", properties: ["openFile"],
+        filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+      });
+      return selection.canceled ? null : selection.filePaths[0];
+    });
+    return { value: id };
+  } catch (error) {
+    return { error: /^[a-z_]+$/.test(error?.message) ? error.message : "background_unavailable" };
+  }
+});
 
 const access = localAccess(launcher, async (options, { sender }) => {
   const parent = BrowserWindow.fromWebContents(sender);
@@ -366,6 +387,15 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // 页面按 hubdek-media://background/<编号> 取聊天背景图片。只认编号，其他地址一律 404。
+  protocol.handle(backgroundScheme, async request => {
+    const url = new URL(request.url);
+    const image = url.host === "background" ? await backgrounds.open(url.pathname.slice(1)) : null;
+    return image
+      ? new Response(image.data, { headers: { "content-type": image.type, "cache-control": "no-store",
+          "x-content-type-options": "nosniff" } })
+      : new Response(null, { status: 404 });
+  });
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

@@ -1,8 +1,9 @@
 /**
- * 外观设置。结构、皮肤、疏密、执行状态效果、性能偏好分别选择。
+ * 外观设置。结构、皮肤、疏密、本页配色、聊天背景、执行状态效果、性能偏好分别选择。
  *
  * 受控组件，只通过 onChange 交回新的取值，不读写任何存储，也不接触桌面接口。
- * 皮肤和疏密用按钮，结构、效果和性能用原生下拉框，全部可以用键盘操作。
+ * 皮肤和疏密用按钮，其余用原生下拉框，全部可以用键盘操作。
+ * 本页配色只改当前页面的记录，其他页面的选择不变。
  */
 import { useId, useSyncExternalStore } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
@@ -12,27 +13,52 @@ import { readEffectStatus, subscribeEffectStatus } from './effects/status.ts';
 import {
   appearanceLabels,
   appearanceTestIds,
+  backgroundImageHint,
+  backgroundOptions,
   effectOptions,
   hintOf,
   layoutOptions,
   optionTestId,
+  paletteLabel,
+  paletteOptions,
   performanceOptions,
   shellOptions,
   themeOptions,
 } from './options.ts';
-import { isEffectChoice, isPerformanceChoice, isShellName } from './types.ts';
-import type { Appearance, LayoutName, ThemeName } from './types.ts';
+import {
+  isBackgroundImage,
+  isBackgroundName,
+  isEffectChoice,
+  isPaletteName,
+  isPerformanceChoice,
+  isShellName,
+} from './types.ts';
+import type { Appearance, BackgroundName, LayoutName, ThemeName } from './types.ts';
 import styles from './AppearanceSettings.module.css';
+
+/** 当前页面。本页配色写到这个页面的记录里；还没有记录时视图用该页默认视图。 */
+export interface AppearancePage {
+  readonly id: string;
+  readonly label: string;
+  readonly view: string;
+}
 
 export interface AppearanceSettingsProps {
   value: Appearance;
+  page: AppearancePage;
   onChange: (value: Appearance) => void;
+  /** 请上层打开系统文件窗口选聊天背景图片。选好后由上层改写取值。 */
+  onPickImage: () => void;
 }
 
-export function AppearanceSettings({ value, onChange }: AppearanceSettingsProps): ReactElement {
+export function AppearanceSettings({ value, page, onChange, onPickImage }: AppearanceSettingsProps): ReactElement {
   const id = useId();
   const status = useSyncExternalStore(subscribeEffectStatus, readEffectStatus, readEffectStatus);
   const shellId = `${id}shell`;
+  const paletteId = `${id}palette`;
+  const backgroundId = `${id}background`;
+  const look = value.pages[page.id];
+  const palette = look?.palette ?? 'skin';
   const themeId = `${id}theme`;
   const layoutId = `${id}layout`;
   const effectId = `${id}effect`;
@@ -43,6 +69,20 @@ export function AppearanceSettings({ value, onChange }: AppearanceSettingsProps)
     const shell = event.target.value;
     if (isShellName(shell) && shell !== value.shell) onChange({ ...value, shell });
   }
+
+  function pickPalette(event: ChangeEvent<HTMLSelectElement>): void {
+    const next = event.target.value;
+    if (!isPaletteName(next) || next === palette) return;
+    onChange({ ...value, pages: { ...value.pages, [page.id]: { view: look?.view ?? page.view, palette: next } } });
+  }
+
+  function pickBackground(event: ChangeEvent<HTMLSelectElement>): void {
+    const background = event.target.value;
+    if ((isBackgroundName(background) || isBackgroundImage(background)) && background !== value.background) {
+      onChange({ ...value, background });
+    }
+  }
+  const image = isBackgroundImage(value.background);
 
   function pickTheme(theme: ThemeName): void {
     if (theme !== value.theme) onChange({ ...value, theme });
@@ -154,6 +194,61 @@ export function AppearanceSettings({ value, onChange }: AppearanceSettingsProps)
         </div>
         <small id={`${layoutId}hint`} className={styles['hint']}>
           {hintOf(layoutOptions, value.layout)}
+        </small>
+      </div>
+
+      <div className={styles['row']}>
+        <label htmlFor={paletteId} className={styles['label']}>
+          {paletteLabel(page.label)}
+        </label>
+        <select
+          id={paletteId}
+          className={styles['select']}
+          value={palette}
+          aria-describedby={`${paletteId}hint`}
+          data-testid={appearanceTestIds.palette}
+          onChange={pickPalette}
+        >
+          {paletteOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <small id={`${paletteId}hint`} className={styles['hint']}>
+          {hintOf(paletteOptions, palette)}
+        </small>
+      </div>
+
+      <div className={styles['row']}>
+        <label htmlFor={backgroundId} className={styles['label']}>
+          {appearanceLabels.background}
+        </label>
+        <select
+          id={backgroundId}
+          className={styles['select']}
+          value={value.background}
+          aria-describedby={`${backgroundId}hint`}
+          data-testid={appearanceTestIds.background}
+          onChange={pickBackground}
+        >
+          {backgroundOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+          {image ? <option value={value.background}>{appearanceLabels.image}</option> : null}
+        </select>
+        <button
+          type="button"
+          className={styles['pick']}
+          data-testid={appearanceTestIds.pickImage}
+          onClick={onPickImage}
+        >
+          {appearanceLabels.pickImage}
+        </button>
+        <small id={`${backgroundId}hint`} className={styles['hint']}>
+          {image ? backgroundImageHint : hintOf(backgroundOptions, value.background as BackgroundName)}
         </small>
       </div>
 

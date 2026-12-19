@@ -96,6 +96,9 @@ main > :is(section, .panel) {
   position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
   inset: auto;
   margin: 0;
+  /* 高度不超过按钮一侧剩下的空间，放不下时在弹出层内滚动。 */
+  max-height: 100%;
+  overflow-y: auto;
   /* 竖排导航时与导航栏右缘留出 4px，和按钮之间的距离随导航栏宽度变化。 */
   margin-inline-start: calc((var(--rail-width) - var(--nav-item-width)) / 2 + 4px);
 }

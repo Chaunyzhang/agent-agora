@@ -1,7 +1,9 @@
-import { Fragment, useCallback, useRef, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ReactElement, RefObject } from "react";
 import { flushSync } from "react-dom";
+import { isBackgroundImage } from "../appearance/index.ts";
 import type { Appearance } from "../appearance/index.ts";
+import { backgroundSource } from "../desktop/client.ts";
 import { Chat } from "../features/chat/index.ts";
 import { SessionPanels, TurnLimit } from "../features/sessions/index.ts";
 import { LocalSetup } from "../features/settings/index.ts";
@@ -9,7 +11,7 @@ import { hint } from "../model/index.ts";
 import type { createOperations, createSessions, Turn } from "../model/index.ts";
 import { Notice } from "../ui/Notice.tsx";
 import { Navigation } from "./Navigation.tsx";
-import { directoryPage, pages } from "./pages.tsx";
+import { directoryPage, pageOf, pages } from "./pages.tsx";
 import type { PageContext } from "./pages.tsx";
 import { Settings } from "./Settings.tsx";
 import type { Preferences } from "./preferences.ts";
@@ -141,6 +143,11 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   const changeAppearance = useCallback((next: Appearance): void => {
     flushSync(() => preferences.change(next));
   }, [preferences]);
+  const pickImage = useCallback((): void => {
+    void preferences.pickImage();
+  }, [preferences]);
+  const background = look.appearance.background;
+  const backdrop = isBackgroundImage(background) ? backgroundSource(background) : undefined;
 
   // 每个页面都一直挂在文档里，不在当前页面时隐藏，滚动位置和筛选留在原处。
   const context = (id: string): PageContext => ({
@@ -153,6 +160,8 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
     openChat, create, openLocal, switchEntry, changeCategory,
   });
   const contexts = pages.map(page => ({ page, context: context(page.id), hidden: page.id !== nav.entry }));
+  const active = pageOf(nav.entry);
+  const current = useMemo(() => ({ id: active.id, label: active.label, view: active.views[0] ?? "" }), [active]);
 
   return (
     <>
@@ -168,12 +177,12 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
         ))}
         {/* 同一联系人的对话在换入口、换外观时保持同一个实例，草稿、选区和阅读位置留在原处。 */}
         {item
-          ? <Chat key={item.contact_id} sessions={sessions} item={item} appearance={look.appearance}
+          ? <Chat key={item.contact_id} sessions={sessions} item={item} appearance={look.appearance} backdrop={backdrop}
               onBack={back} onDetails={details} onControls={controls} onRecovery={recovery} />
           : null}
       </main>
-      <Settings ref={popover} id={settingsId} appearance={look.appearance} problem={look.notice}
-        onAppearance={changeAppearance} onLocal={openLocal} />
+      <Settings ref={popover} id={settingsId} appearance={look.appearance} page={current} problem={look.notice}
+        onAppearance={changeAppearance} onPickImage={pickImage} onLocal={openLocal} />
       <LocalSetup ops={ops} online={online} count={sessions.contacts.size} open={shown.localOpen}
         onClose={closeLocal} onConnected={connected} TurnLimit={TurnLimit} />
       <Notice id="notice" text={notice} onDismiss={dismiss} />

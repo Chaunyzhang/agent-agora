@@ -1,0 +1,46 @@
+/*
+ * 暖纸皮肤。米色纸面配赭红强调色，变量与浅色逐项对应。只由 body 上的标记启用。
+ */
+body[data-theme='sand'] {
+  color-scheme: light;
+
+  /* 强调 */
+  --accent: #b4572e;
+  --accent-hover: #9a4724;
+  --accent-solid: #b4572e;
+  --accent-solid-hover: #9a4724;
+  --on-accent: #ffffff;
+  --focus: #b4572e;
+
+  /* 表面 */
+  --paper: #fbf8f3;
+  --raised: #ffffff;
+  --rail: #f1ebe1;
+  --rail-hover: #e9e1d3;
+  --rail-current: #ffffff;
+  --pale: #f4efe7;
+  --hover: #f4efe7;
+  --active: #f6e6dc;
+  --line: #e8e0d4;
+  --line-strong: #dacfbf;
+
+  /* 文字 */
+  --ink: #2b2620;
+  --muted: #6f6558;
+  --soft: #6b6155;
+
+  /* 状态 */
+  --green: #2f9e6e;
+  --gold: #d99a29;
+  --warning: #7a4f0c;
+  --danger: #b23a2a;
+  --dot-idle: #cbc2b5;
+  --star-idle: #b7ad9f;
+
+  /* 材质 */
+  --scroll-thumb: #d8cfc2;
+  --backdrop: #2b221840;
+  --shadow-chip: 0 2px 7px #4a3a2410;
+  --shadow-float: 0 2px 12px #4a3a2416;
+  --shadow-dialog: 0 16px 48px #3a2c1a24;
+}

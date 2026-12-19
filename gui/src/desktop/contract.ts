@@ -500,4 +500,6 @@ export interface DesktopApi {
   // 本机外观偏好，不经过产品服务
   readAppearance(): Promise<StoredAppearance>;
   saveAppearance(value: Appearance): Promise<Appearance>;
+  /** 打开系统文件窗口选聊天背景图片。返回图片编号；用户取消时返回 null。页面拿不到文件路径。 */
+  pickBackground(): Promise<AppearanceId | null>;
 }

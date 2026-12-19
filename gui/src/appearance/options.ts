@@ -1,7 +1,15 @@
 /** 外观设置的中文文案与测试标签。不含 JSX，便于单独核对。 */
-import { densities, shells, skins } from './registry.ts';
+import { backgrounds, densities, palettes, shells, skins } from './registry.ts';
 import type { RegistryEntry } from './registry.ts';
-import type { EffectChoice, LayoutName, PerformanceChoice, ShellName, ThemeName } from './types.ts';
+import type {
+  BackgroundName,
+  EffectChoice,
+  LayoutName,
+  PaletteName,
+  PerformanceChoice,
+  ShellName,
+  ThemeName,
+} from './types.ts';
 
 export interface AppearanceOption<T extends string> {
   readonly value: T;
@@ -14,6 +22,10 @@ export const appearanceLabels = {
   shell: '结构',
   theme: '皮肤',
   layout: '疏密',
+  palette: '本页配色',
+  background: '聊天背景',
+  image: '自己的图片',
+  pickImage: '选择图片',
   effect: '执行状态效果',
   performance: '性能偏好',
 } as const;
@@ -28,6 +40,10 @@ export const themeOptions: readonly AppearanceOption<ThemeName>[] = optionsOf(sk
 export const layoutOptions: readonly AppearanceOption<LayoutName>[] = optionsOf(densities);
 
 export const shellOptions: readonly AppearanceOption<ShellName>[] = optionsOf(shells);
+
+export const paletteOptions: readonly AppearanceOption<PaletteName>[] = optionsOf(palettes);
+
+export const backgroundOptions: readonly AppearanceOption<BackgroundName>[] = optionsOf(backgrounds);
 
 export const effectOptions: readonly AppearanceOption<EffectChoice>[] = [
   { value: 'auto', label: '自动', hint: '按性能偏好和设备实测选择，无法绘制时逐级回退。' },
@@ -49,6 +65,9 @@ export const appearanceTestIds = {
   shell: 'appearance-shell',
   theme: 'appearance-theme',
   layout: 'appearance-layout',
+  palette: 'appearance-palette',
+  background: 'appearance-background',
+  pickImage: 'appearance-pick-image',
   effect: 'appearance-effect',
   performance: 'appearance-performance',
   effectStatus: 'appearance-effect-status',
@@ -58,6 +77,14 @@ export const appearanceTestIds = {
 /** 主题与布局按钮的测试标签，例如 appearance-theme-dark。 */
 export function optionTestId(group: 'theme' | 'layout', value: string): string {
   return `${appearanceTestIds[group]}-${value}`;
+}
+
+/** 选了自己的图片时的说明。 */
+export const backgroundImageHint = '历史区下方显示你选的图片。';
+
+/** 本页配色的标签带上页面名称，例如「消息页配色」。 */
+export function paletteLabel(page: string): string {
+  return page ? `${page}页配色` : appearanceLabels.palette;
 }
 
 export function hintOf<T extends string>(options: readonly AppearanceOption<T>[], value: T): string {

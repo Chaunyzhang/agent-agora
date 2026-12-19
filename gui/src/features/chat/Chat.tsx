@@ -13,6 +13,8 @@ export interface ChatProps {
   /** 当前打开的联系人。模型打开的历史由 app 与这一选择对齐。 */
   item: Contact;
   appearance: Appearance;
+  /** 聊天背景图片的地址。只作装饰，不参与读屏。 */
+  backdrop?: string | undefined;
   onBack: () => void;
   onDetails: () => void;
   onControls: () => void;
@@ -23,7 +25,9 @@ export interface ChatProps {
 // 对话面板。消息入口和通讯录入口打开的是同一个面板，app 按联系人编号保持实例：
 // 换入口、换主题和版式时不重建，草稿、选区、折叠和阅读位置留在原处。
 // 模型原地更新，本组件须随 app 的每次变更通知重新绘制。
-export function Chat({ sessions, item, appearance, onBack, onDetails, onControls, onRecovery }: ChatProps): ReactElement {
+export function Chat({
+  sessions, item, appearance, backdrop, onBack, onDetails, onControls, onRecovery,
+}: ChatProps): ReactElement {
   const online = sessions.connection === "online";
   // 读者最近一次展开的处理经过。提交新消息后清空，历史恢复跟随最新消息。
   const reveal = useRef<ActivityEntry | undefined>(undefined);
@@ -33,6 +37,7 @@ export function Chat({ sessions, item, appearance, onBack, onDetails, onControls
 
   return (
     <section id="chat" className="panel chat">
+      {backdrop ? <img className="backdrop" src={backdrop} alt="" aria-hidden="true" draggable={false} /> : null}
       <Header sessions={sessions} item={item} online={online} appearance={appearance}
         onBack={onBack} onDetails={onDetails} onControls={onControls} />
       <History sessions={sessions} item={item} online={online} layout={appearance.layout} reveal={reveal} />

@@ -36,15 +36,18 @@ import {
 import {
   appearanceLabels,
   appearanceTestIds,
+  backgroundOptions,
   effectOptions,
   layoutOptions,
   optionTestId,
+  paletteLabel,
+  paletteOptions,
   performanceOptions,
   shellOptions,
   themeOptions,
 } from '../src/appearance/options.ts';
 import { effectHex, effectPalette, hexToRgb } from '../src/appearance/themes/palette.ts';
-import { densities, idPattern, shells, skins } from '../src/appearance/registry.ts';
+import { backgrounds, densities, idPattern, palettes, shells, skins } from '../src/appearance/registry.ts';
 import {
   backgroundNames,
   defaultAppearance,
@@ -1204,6 +1207,9 @@ test('公共入口：导出约定的名字，并按依赖顺序载入全部全�
   assert.deepEqual(loaded, [
     './themes/light.css',
     './themes/dark.css',
+    './themes/sand.css',
+    './themes/palettes/mist.css',
+    './themes/backgrounds.css',
     './views/base.css',
     './views/surfaces.css',
     './views/navigation.css',
@@ -1355,7 +1361,8 @@ test('主题：样式引用的变量都有定义，颜色只来自变量，不�
     for (const name of usedIn(source)) {
       assert.ok(defined.has(name) || runtime.has(name), `${path} 引用了未定义的 ${name}`);
     }
-    if (themeNames.some((theme) => path === `themes/${theme}.css`)) continue;
+    // 皮肤和单页配色是颜色的来源，各有自己的检查。
+    if (themeNames.some((theme) => path === `themes/${theme}.css`) || path.startsWith('themes/palettes/')) continue;
     assert.doesNotMatch(source, /#[0-9a-f]{3,8}\b/i, `${path} 不得写死颜色`);
     assert.doesNotMatch(source, /\b(?:rgba?|hsla?)\(/, `${path} 不得写死颜色`);
     const ids = [...source.matchAll(/#[a-z][\w-]*/gi)].map((match) => match[0]);
@@ -1365,6 +1372,41 @@ test('主题：样式引用的变量都有定义，颜色只来自变量，不�
       `${path} 不得依赖挂载点以外的元素 ID`,
     );
   }
+});
+
+test('单页配色：每组按明暗各覆盖同一组底色变量，不改强调色和状态色，不依赖具体皮肤', () => {
+  assert.equal(paletteNames[0], 'skin', '清单第一项是跟随皮肤');
+  const skinNames = definedIn(sheet(`themes/${themeNames[0]}.css`));
+  const schemes = [...new Set(skins.map((skin) => skin.scheme))].sort();
+  const files = sheets.filter((path) => path.startsWith('themes/palettes/')).sort();
+  assert.deepEqual(files, palettes.slice(1).map((palette) => `themes/palettes/${palette.id}.css`).sort(), '每组配色一个文件');
+  for (const palette of palettes.slice(1)) {
+    assert.match(palette.id, idPattern);
+    const source = sheet(`themes/palettes/${palette.id}.css`);
+    const blocks = schemes.map((scheme) => blockAfter(source, `body[data-palette='${palette.id}'][data-scheme='${scheme}']`));
+    const names = definedIn(blocks[0] ?? '').sort();
+    assert.ok(names.length >= 3, `${palette.id} 至少覆盖三个变量`);
+    for (const block of blocks) assert.deepEqual(definedIn(block).sort(), names, `${palette.id} 各明暗覆盖同一组变量`);
+    for (const name of names) {
+      assert.ok(skinNames.includes(name), `${palette.id} 只能覆盖皮肤已有的变量 ${name}`);
+      assert.doesNotMatch(name, /^--(?:accent|on-accent|focus|green|gold|warning|danger)/, `${palette.id} 不改强调色和状态色 ${name}`);
+    }
+    assert.doesNotMatch(source, /data-theme|data-entry/, `${palette.id} 不依赖具体皮肤或页面`);
+  }
+});
+
+test('聊天背景：底纹只取皮肤变量，纯色不设底纹，历史区读取底纹变量并有回退', () => {
+  assert.equal(backgroundNames[0], 'plain');
+  const source = sheet('themes/backgrounds.css');
+  assert.doesNotMatch(source, /data-background='plain'/);
+  for (const background of backgrounds.slice(1)) {
+    assert.match(background.id, idPattern);
+    const block = blockAfter(source, `body[data-background='${background.id}']`);
+    assert.deepEqual(definedIn(block).sort(), ['--chat-pattern', '--chat-pattern-size'], `${background.id} 给出底纹和尺寸`);
+  }
+  const chat = sheet('views/chat.css');
+  assert.match(chat, /background-image:\s*var\(--chat-pattern, none\);/);
+  assert.match(chat, /background-size:\s*var\(--chat-pattern-size, auto\);/);
 });
 
 test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变量上色', () => {
@@ -1639,6 +1681,15 @@ test('偏好：默认保留纯 CSS 界面，来源不可信的取值逐项回到
   assert.equal(normalizeAppearance({ pages: { toString: { view: 'list', palette: 'skin' } } }, catalog).unrecognized, true);
   assert.equal(normalizeAppearance({ pages: [] }, catalog).unrecognized, true);
 
+  // 用户自己的背景图片按编号保存，编号格式不符时退回纯色。
+  assert.deepEqual(normalizeAppearance({ background: 'image-0123456789abcdef' }), {
+    appearance: { ...defaultAppearance, background: 'image-0123456789abcdef' },
+    unrecognized: false,
+  });
+  for (const broken of ['image-', 'image-xyz', 'image-0123456789ABCDEF', 'image-0123456789abcdef0']) {
+    assert.deepEqual(normalizeAppearance({ background: broken }), { appearance: defaultAppearance, unrecognized: true });
+  }
+
   assert.notEqual(normalizeAppearance(null).appearance, defaultAppearance, '每次返回新的对象');
   assert.ok(sameAppearance(normalizeAppearance({ pages }, catalog).appearance, normalizeAppearance({ pages }, catalog).appearance));
   assert.ok(!sameAppearance(defaultAppearance, { ...defaultAppearance, pages: { contacts: { view: 'list', palette: 'skin' } } }));
@@ -1822,6 +1873,9 @@ test('设置：文案为中文并覆盖全部取值，控件带可测试标签�
   assertOptions(themeOptions, themeNames);
   assertOptions(layoutOptions, layoutNames);
   assertOptions(shellOptions, shellNames);
+  assertOptions(paletteOptions, paletteNames);
+  assertOptions(backgroundOptions, backgroundNames);
+  assert.equal(paletteLabel('消息'), '消息页配色');
   assertOptions(effectOptions, effectChoices);
   assertOptions(performanceOptions, performanceChoices);
   for (const label of Object.values(appearanceLabels)) assert.match(label, /^[一-鿿]+$/);
@@ -1832,19 +1886,20 @@ test('设置：文案为中文并覆盖全部取值，控件带可测试标签�
   assert.equal(optionTestId('layout', 'compact'), 'appearance-layout-compact');
 
   const component = read('AppearanceSettings.tsx');
-  for (const key of ['root', 'shell', 'theme', 'layout', 'effect', 'performance', 'effectStatus']) {
+  for (const key of ['root', 'shell', 'theme', 'layout', 'palette', 'background', 'pickImage', 'effect', 'performance', 'effectStatus']) {
     assert.ok(component.includes(`data-testid={appearanceTestIds.${key}}`), `缺少 ${key} 的测试标签`);
   }
   assert.ok(component.includes("data-testid={optionTestId('theme', option.value)}"));
   assert.ok(component.includes("data-testid={optionTestId('layout', option.value)}"));
 
-  // 皮肤与疏密是原生按钮，结构、效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
-  assert.equal(component.match(/<button\b/g)?.length, 2);
-  assert.equal(component.match(/type="button"/g)?.length, 2);
+  // 皮肤与疏密是原生按钮，结构、本页配色、聊天背景、效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
+  // 第三个按钮是选择背景图片。
+  assert.equal(component.match(/<button\b/g)?.length, 3);
+  assert.equal(component.match(/type="button"/g)?.length, 3);
   assert.equal(component.match(/aria-pressed=/g)?.length, 2);
   assert.equal(component.match(/role="group"/g)?.length, 2);
-  assert.equal(component.match(/<select\b/g)?.length, 3);
-  assert.equal(component.match(/<label htmlFor=/g)?.length, 3);
+  assert.equal(component.match(/<select\b/g)?.length, 5);
+  assert.equal(component.match(/<label htmlFor=/g)?.length, 5);
   assert.match(component, /role="status"/, '实际采用的效果要有文字说明');
   assert.doesNotMatch(component, /tabIndex=\{-1\}|onKeyDown/, '不拦截键盘，也不把控件移出焦点顺序');
   assert.ok(read('effects/StatusEffect.tsx').includes('data-testid={appearanceTestIds.statusEffect}'));

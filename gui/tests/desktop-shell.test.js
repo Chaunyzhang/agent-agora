@@ -49,7 +49,7 @@ test("桌面桥只暴露产品操作、本机管理、事件订阅和外观设�
   const { api, calls } = bridge();
   const operations = [...Object.keys(product), ...Object.keys(managed), "watch"];
   assert.equal(operations.length, 29);
-  assert.deepEqual(Object.keys(api).sort(), [...operations, "readAppearance", "saveAppearance"].sort());
+  assert.deepEqual(Object.keys(api).sort(), [...operations, "readAppearance", "saveAppearance", "pickBackground"].sort());
   for (const method of Object.values(api)) assert.equal(typeof method, "function");
   assert.deepEqual(calls, [], "装载预加载脚本不应发出任何请求");
 });
@@ -76,7 +76,9 @@ test("外观方法只走固定的本机通道，不带产品操作名，页面�
   const { api, calls } = bridge((channel, value) => ({ value: channel === "appearance-read" ? defaults : value }));
   assert.deepEqual(await api.readAppearance("appearance.json", { path: "/tmp" }), defaults);
   assert.deepEqual(await api.saveAppearance(custom, "/tmp/other.json"), custom);
-  assert.deepEqual(calls, [["appearance-read"], ["appearance-save", custom]]);
+  // 选背景图片不带任何参数，页面给的路径不外传。
+  await api.pickBackground("/etc/passwd", { path: "/tmp" });
+  assert.deepEqual(calls, [["appearance-read"], ["appearance-save", custom], ["appearance-background"]]);
 });
 
 test("主进程返回错误时外观方法 reject，只带错误代码", async () => {
@@ -84,6 +86,7 @@ test("主进程返回错误时外观方法 reject，只带错误代码", async (
     const { api } = bridge(() => ({ error: code }));
     await assert.rejects(api.readAppearance(), { name: "Error", message: code });
     await assert.rejects(api.saveAppearance(custom), { name: "Error", message: code });
+    await assert.rejects(api.pickBackground(), { name: "Error", message: code });
   }
 });
 
@@ -101,12 +104,19 @@ test("主进程只加载构建后的本地页面，保留隔离设置和来源�
   const handler = /function appearanceHandler\(channel, run\) \{[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
   assert.match(handler, /if \(!local\(event\)\) return \{ error: "forbidden" \};/);
   assert.ok(handler.indexOf("local(event)") < handler.indexOf("run(...args)"), "来源校验应先于读写");
+  // 背景图片同样先核对来源，文件窗口在主进程打开，图片只存 Electron 用户目录。
+  assert.match(main, /backgroundStore\(\(\) => app\.getPath\("userData"\)\)/);
+  const picker = /ipcMain\.handle\("appearance-background", async event => \{[\s\S]*?\n\}\);\n/.exec(main)?.[0] ?? "";
+  assert.ok(picker.indexOf("local(event)") > 0 && picker.indexOf("local(event)") < picker.indexOf("backgrounds.pick"), "来源校验应先于选图");
+  assert.match(picker, /dialog\.showOpenDialog\(parent,/);
+  assert.match(main, /protocol\.handle\(backgroundScheme,/);
 });
 
 test("页面入口保留内容安全策略，只有一个本地模块入口和挂载点", () => {
   const html = source("index.html");
   const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)?.[1];
-  assert.equal(policy, "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'");
+  // 图片只多认应用专用的背景协议，由主进程按编号提供用户选的图片。
+  assert.equal(policy, "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' hubdek-media:");
   assert.deepEqual(html.match(/<script\b[^>]*>/g), ['<script type="module" src="./src/app/main.tsx">']);
   // 内联样式、内联事件和外部地址都会被策略拦下，出现即是错误。
   assert.doesNotMatch(html, /<style\b|\sstyle=|\son\w+=|https?:|data:/i);

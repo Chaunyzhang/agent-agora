@@ -43,7 +43,7 @@ require("./window-fixture.cjs")(null, async ({ win, read, until, home }) => {
     appearance: typeof window.hubdek.readAppearance + " " + typeof window.hubdek.saveAppearance,
     node: [typeof require, typeof process, typeof module].join(" "),
   }));
-  assert.deepEqual(surface, { methods: 31, appearance: "function function", node: "undefined undefined undefined" },
+  assert.deepEqual(surface, { methods: 32, appearance: "function function", node: "undefined undefined undefined" },
     "页面只应拿到具名桌面方法，没有 Node 能力");
 
   rmSync(file, { force: true });

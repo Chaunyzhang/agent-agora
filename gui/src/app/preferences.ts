@@ -5,7 +5,7 @@ import { copyAppearance, defaultAppearance, normalizeAppearance, sameAppearance 
 import type { Appearance, PageCatalog } from "../appearance/index.ts";
 import type { DesktopApi } from "../desktop/client.ts";
 
-export type AppearanceApi = Pick<DesktopApi, "readAppearance" | "saveAppearance">;
+export type AppearanceApi = Pick<DesktopApi, "readAppearance" | "saveAppearance" | "pickBackground">;
 
 export interface PreferencesSnapshot {
   readonly appearance: Appearance;
@@ -20,6 +20,8 @@ export interface Preferences {
   load(): Promise<void>;
   /** 立即采用新的选择，再按提出的先后保存。 */
   change(next: Appearance): void;
+  /** 打开系统文件窗口选聊天背景图片，选好后按普通选择保存。取消时什么也不变。 */
+  pickImage(): Promise<void>;
   /** 用户已看到提示。不改变当前外观。 */
   dismiss(): void;
   dispose(): void;
@@ -30,6 +32,9 @@ const notices = {
   partial: "已保存的外观偏好中有几项无法识别，这几项已恢复默认，其余照常生效。重新选择后会覆盖保存。",
   unread: "暂时无法读取外观偏好，当前使用默认外观。",
   unsaved: "外观偏好未能保存，已恢复默认外观。",
+  imageTooLarge: "图片超过 8 MB，请换一张。",
+  imageUnsupported: "只支持 PNG、JPEG、GIF 和 WebP 图片。",
+  imageUnsaved: "背景图片未能保存，聊天背景没有改变。",
 };
 
 // 桌面接口以 Error.message 传回原因码。跨隔离环境的错误按字段读取。
@@ -64,7 +69,7 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
     for (const listener of Array.from(listeners)) listener();
   }
 
-  return {
+  const preferences: Preferences = {
     getSnapshot: () => snapshot,
     subscribe(listener) {
       listeners.add(listener);
@@ -112,6 +117,22 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
         }
       });
     },
+    async pickImage() {
+      if (closed) return;
+      let id: string | null;
+      try {
+        id = await api.pickBackground();
+      } catch (error) {
+        const code = reason(error);
+        publish(snapshot.appearance, code === "background_too_large" ? notices.imageTooLarge
+          : code === "background_unsupported" ? notices.imageUnsupported : notices.imageUnsaved);
+        return;
+      }
+      if (id === null || closed) return;
+      const next = { ...snapshot.appearance, background: id };
+      if (complete(next, catalog)) preferences.change(next);
+      else publish(snapshot.appearance, notices.imageUnsaved);
+    },
     dismiss() {
       publish(snapshot.appearance, "");
     },
@@ -120,4 +141,5 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
       listeners.clear();
     },
   };
+  return preferences;
 }

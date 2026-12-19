@@ -1,0 +1,14 @@
+/*
+ * 聊天背景。只定义历史区的底纹变量，颜色取皮肤变量，换皮肤或单页配色时随之变化。
+ * 由 body 上的 data-background 选用；纯色不设底纹。用户图片由对话功能另行绘制在历史区下方。
+ */
+body[data-background='dots'] {
+  --chat-pattern: radial-gradient(circle, var(--line-strong) 1px, transparent 1.5px);
+  --chat-pattern-size: 18px 18px;
+}
+
+body[data-background='grid'] {
+  --chat-pattern: linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  --chat-pattern-size: 24px 24px;
+}

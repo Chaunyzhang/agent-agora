@@ -6,6 +6,8 @@ export type LayoutName = (typeof densities)[number]['id'];
 export type ShellName = (typeof shells)[number]['id'];
 export type PaletteName = (typeof palettes)[number]['id'];
 export type BackgroundName = (typeof backgrounds)[number]['id'];
+/** 用户自己的背景图片。编号由主进程在复制图片时生成，页面只用它取图。 */
+export type BackgroundImage = `image-${string}`;
 
 export const themeNames: readonly ThemeName[] = skins.map((entry) => entry.id);
 export const layoutNames: readonly LayoutName[] = densities.map((entry) => entry.id);
@@ -30,7 +32,7 @@ export type Appearance = {
   effect: EffectChoice;
   performance: PerformanceChoice;
   shell: ShellName;
-  background: BackgroundName;
+  background: BackgroundName | BackgroundImage;
   /** 按页面编号保存。没有记录的页面用该页登记的第一种视图，配色跟随皮肤。 */
   pages: Readonly<Record<string, PageLook>>;
 };
@@ -75,6 +77,10 @@ export function isShellName(value: unknown): value is ShellName {
   return oneOf(shellNames, value);
 }
 
+export function isBackgroundImage(value: unknown): value is BackgroundImage {
+  return typeof value === 'string' && /^image-[0-9a-f]{16}$/.test(value);
+}
+
 export function isPaletteName(value: unknown): value is PaletteName {
   return oneOf(paletteNames, value);
 }
@@ -89,7 +95,7 @@ const known: { readonly [K in (typeof scalars)[number]]: (value: unknown) => val
   effect: isEffectChoice,
   performance: isPerformanceChoice,
   shell: isShellName,
-  background: isBackgroundName,
+  background: (value: unknown): value is Appearance['background'] => isBackgroundName(value) || isBackgroundImage(value),
 };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -143,6 +149,11 @@ export function normalizeAppearance(value: unknown, catalog: PageCatalog = {}): 
     appearance.pages = looks;
   }
   return { appearance, unrecognized };
+}
+
+/** 皮肤的明暗。单页配色按明暗选用覆盖值。 */
+export function schemeOf(theme: ThemeName): 'light' | 'dark' {
+  return skins.find((skin) => skin.id === theme)?.scheme ?? 'light';
 }
 
 /** 两份外观选择是否完全相同。 */

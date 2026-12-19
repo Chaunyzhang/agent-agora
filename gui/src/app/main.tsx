@@ -3,6 +3,7 @@
 import { createRef, StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { schemeOf } from "../appearance/index.ts";
 import { desktop } from "../desktop/client.ts";
 import { createOperations, createSessions, failureCode } from "../model/index.ts";
 import type { Turn } from "../model/index.ts";
@@ -41,15 +42,21 @@ function changed(): void {
 }
 
 // 页面、外观偏好和结构状态标在 body 上，样式据此切换。取值变化的同时改写，不等页面重绘。
+// 皮肤层读 theme、palette、scheme、background。
 // 骨架只读这些标记：当前页面的对话列在哪里（opens）、是否打开着对话（chat）、侧栏是否收起（side）。
 function mark(): void {
   const { entry } = state.getSnapshot();
-  const { theme, layout, performance, shell } = preferences.getSnapshot().appearance;
+  const { theme, layout, performance, shell, background, pages } = preferences.getSnapshot().appearance;
   const id = state.getSelectedId();
   const chat = id !== null && sessions.contacts.has(id) ? "open" : "closed";
   const { opens } = pageOf(entry);
   const side = view.getSnapshot().sideCollapsed ? "collapsed" : "open";
-  Object.assign(document.body.dataset, { entry, theme, layout, performance, shell, opens, chat, side });
+  // 单页配色跟着当前页面走，换页面时随之切换。
+  const palette = pages[entry]?.palette ?? "skin";
+  const scheme = schemeOf(theme);
+  Object.assign(document.body.dataset, {
+    entry, theme, layout, performance, shell, opens, chat, side, palette, scheme, background,
+  });
 }
 
 // 这几项先于页面订阅，同一次变化里它们先执行。
