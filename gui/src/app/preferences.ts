@@ -11,6 +11,8 @@ export interface PreferencesSnapshot {
   readonly appearance: Appearance;
   /** 需要明确告知用户的读写问题。没有时为空串。 */
   readonly notice: string;
+  /** 本次启动的读取已有结果：读到并采用、读取失败，或被用户更早做出的新选择取代。为假时显示的是默认外观。 */
+  readonly loaded: boolean;
 }
 
 export interface Preferences {
@@ -54,7 +56,7 @@ function complete(value: unknown, catalog: PageCatalog): value is Appearance {
 /** catalog 是每个页面登记的视图，由窗口入口按页面清单给出。 */
 export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Preferences {
   const defaults = copyAppearance(defaultAppearance);
-  let snapshot: PreferencesSnapshot = Object.freeze({ appearance: defaults, notice: "" });
+  let snapshot: PreferencesSnapshot = Object.freeze({ appearance: defaults, notice: "", loaded: false });
   const listeners = new Set<() => void>();
   // 读取和保存共用一条队列。前一项有了结果才开始下一项。
   let tail: Promise<void> = Promise.resolve();
@@ -63,9 +65,10 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
   let started = false;
   let closed = false;
 
-  function publish(appearance: Appearance, notice: string): void {
-    if (closed || (notice === snapshot.notice && sameAppearance(appearance, snapshot.appearance))) return;
-    snapshot = Object.freeze({ appearance, notice });
+  function publish(appearance: Appearance, notice: string, loaded = snapshot.loaded): void {
+    if (closed || (notice === snapshot.notice && loaded === snapshot.loaded &&
+      sameAppearance(appearance, snapshot.appearance))) return;
+    snapshot = Object.freeze({ appearance, notice, loaded });
     for (const listener of Array.from(listeners)) listener();
   }
 
@@ -97,7 +100,9 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
         } catch (error) {
           notice = reason(error) === "appearance_unreadable" ? notices.damaged : notices.unread;
         }
-        if (latest === 0) publish(stored ?? defaults, notice);
+        // 用户在读到之前已经改选时，读取结果作废，只记下读取已有结果。
+        if (latest === 0) publish(stored ?? defaults, notice, true);
+        else publish(snapshot.appearance, snapshot.notice, true);
       });
       return tail;
     },

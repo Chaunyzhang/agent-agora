@@ -42,6 +42,7 @@ import type { Appearance } from './appearance/index.ts';
 | `data-opens` | `side` `content` | 当前页面可打开的对话列在侧栏还是内容区，决定返回按钮和窄窗排法 |
 | `data-chat` | `open` `closed` | 当前页面是否打开着对话 |
 | `data-side` | `open` `collapsed` | 用户是否收起了侧栏，只有可收起的骨架使用 |
+| `data-preferences` | `loading` `ready` | 本机外观偏好是否已读完。`loading` 时显示的是默认外观；读到、读取失败或被用户更早的新选择取代后为 `ready` |
 
 切换皮肤、疏密和结构只改标记和变量，不重建元素。输入框、选区、滚动位置和正在显示的回复都留在原处。
 

@@ -42,11 +42,13 @@ function changed(): void {
 }
 
 // 页面、外观偏好和结构状态标在 body 上，样式据此切换。取值变化的同时改写，不等页面重绘。
-// 皮肤层读 theme、palette、scheme、background。
+// 皮肤层读 theme、palette、scheme、background。preferences 标出本机外观偏好是否已读完（loading、ready），
+// 读完之前显示的是默认外观。
 // 骨架只读这些标记：当前页面的对话列在哪里（opens）、是否打开着对话（chat）、侧栏是否收起（side）。
 function mark(): void {
   const { entry } = state.getSnapshot();
-  const { theme, layout, performance, shell, background, pages } = preferences.getSnapshot().appearance;
+  const { appearance, loaded } = preferences.getSnapshot();
+  const { theme, layout, performance, shell, background, pages } = appearance;
   const id = state.getSelectedId();
   const chat = id !== null && sessions.contacts.has(id) ? "open" : "closed";
   const { opens } = pageOf(entry);
@@ -56,6 +58,7 @@ function mark(): void {
   const scheme = schemeOf(theme);
   Object.assign(document.body.dataset, {
     entry, theme, layout, performance, shell, opens, chat, side, palette, scheme, background,
+    preferences: loaded ? "ready" : "loading",
   });
 }
 

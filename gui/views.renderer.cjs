@@ -1,12 +1,32 @@
 // 真实窗口核对页面视图。从设置里的本页视图下拉框把通讯录换成卡片视图，再换回列表。
 // 两种视图对同一份联系人显示的名称、状态文字、连接色、悬停说明和星标必须一致；搜索词和筛选不因换视图清空；
 // 只改通讯录页的记录，其他页面和外观选择不变；重载后保留；切换不产生任何产品写操作。
-const { app } = require("electron");
+const { app, ipcMain } = require("electron");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { readFileSync } = require("node:fs");
+const { readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const exercise = require("./window-fixture.cjs");
+
+// 重载时分别控制外观偏好和联系人谁先到。闸门只推迟主进程的读取和测试后台的回应，不改变返回内容。
+const gate = () => {
+  let open;
+  const promise = new Promise(resolve => { open = resolve; });
+  return { promise, open };
+};
+let preferencesGate = null;
+let contactsGate = null;
+let readsDone = 0;
+const handle = ipcMain.handle;
+ipcMain.handle = function(channel, fn) {
+  if (channel !== "appearance-read") return handle.call(this, channel, fn);
+  return handle.call(this, channel, async (...args) => {
+    if (preferencesGate) await preferencesGate.promise;
+    const result = await fn(...args);
+    readsDone += 1;
+    return result;
+  });
+};
 
 const base = { joined: true, connected: true, receiving: true, state: "idle", preparing: false,
   can_join: false, can_start: false, can_stop: true, can_wake: false, can_send: true,
@@ -22,16 +42,19 @@ const history = c => ({ contact_id: c.contact_id, conversation_id: c.conversatio
   content: "历史", mine: false, seq: 1, created_at: new Date().toISOString() });
 const writes = [];
 
-exercise(op => {
+exercise(async op => {
   const item = contacts.find(c => c.session_id === op.session_id || c.contact_id === op.target?.contact_id);
   switch (op.action) {
-    case "contacts": return { contacts, profiles: [{ instance_id: "test", agent: "test" }] };
+    case "contacts":
+      if (contactsGate) await contactsGate.promise;
+      return { contacts, profiles: [{ instance_id: "test", agent: "test" }] };
     case "recent": return { conversations: contacts.map(c => ({ ...c, last: history(c) })) };
     case "history": return { ...item, messages: [history(item)] };
   }
   writes.push(op);
   throw Error("forbidden");
 }, async ({ win, read, click, until }) => {
+  ipcMain.handle = handle;
   const view = win.webContents;
   const file = join(app.getPath("userData"), "appearance.json");
   const saved = () => JSON.parse(readFileSync(file, "utf8"));
@@ -166,19 +189,73 @@ exercise(op => {
   win.setContentSize(1200, 760);
   await until(() => innerWidth === 1200);
 
-  // 重载后保留卡片视图，消息页仍是列表。
+  // 重载后保留卡片视图，消息页仍是列表。外观偏好和联系人分别读取，到达先后不定：
+  // 两种先后都用闸门固定下来，以“偏好已读完”这一明确事实为同步点，再分别核对实际卡片、设置值、联系人状态和产品写操作。
+  // 首次失败记录：原测试只等联系人显示就读视图，第一次运行期望 cards 实际 list，之后连续 5 次通过。
   await settle(() => saved().pages?.contacts?.view === "cards");
-  const loaded = once(view, "did-finish-load");
-  view.reload();
-  await loaded;
-  await until(() => document.querySelectorAll(".conversation").length === 4);
-  await click("#contacts");
-  await until(() => document.body.dataset.entry === "contacts" && document.querySelectorAll("#people .person").length === 4);
-  assert.equal(await read(() => document.querySelector("#directory").dataset.view), "cards", "重载后保留卡片视图");
-  assert.deepEqual(await shown(), list, "重载后卡片显示的状态仍与列表一致");
-  await openSettings();
-  assert.equal(await read(() => document.querySelector("[data-testid='appearance-view']").value), "cards");
-  await closeSettings();
+  const reloadWith = async order => {
+    const disk = saved().pages.contacts.view;
+    const before = readsDone;
+    if (order === "contacts-first") preferencesGate = gate();
+    else contactsGate = gate();
+    const loaded = once(view, "did-finish-load");
+    view.reload();
+    await loaded;
+    const state = () => read(() => ({
+      preferences: document.body.dataset.preferences,
+      view: document.querySelector("#directory").dataset.view,
+      people: document.querySelectorAll("#people .person").length,
+    }));
+    let early;
+    if (order === "contacts-first") {
+      await until(() => document.querySelectorAll(".conversation").length === 4);
+      await click("#contacts");
+      await until(() => document.body.dataset.entry === "contacts" && document.querySelectorAll("#people .person").length === 4);
+      early = { reads: readsDone - before, ...(await state()) };
+      // 偏好未读完时显示默认视图，这是读完之前的既有状态，不是恢复结果。
+      assert.deepEqual(early, { reads: 0, preferences: "loading", view: "list", people: 4 });
+      preferencesGate.open();
+      preferencesGate = null;
+      await until(() => document.body.dataset.preferences === "ready");
+    } else {
+      await until(() => document.body.dataset.preferences === "ready");
+      await click("#contacts");
+      await until(() => document.body.dataset.entry === "contacts");
+      early = { reads: readsDone - before, ...(await state()) };
+      assert.deepEqual(early, { reads: 1, preferences: "ready", view: disk, people: 0 }, "联系人未到时视图已按偏好恢复");
+      contactsGate.open();
+      contactsGate = null;
+      await until(() => document.querySelectorAll("#people .person").length === 4);
+    }
+    const final = {
+      reads: readsDone - before,
+      view: await read(() => document.querySelector("#directory").dataset.view),
+      // 实际排版：卡片视图的联系人区是网格，列表不是。
+      display: await read(() => getComputedStyle(document.querySelector("#people")).display),
+      cards: await read(() => Array.from(document.querySelectorAll("#people .person")).filter(node =>
+        node.classList.contains("card")).length),
+    };
+    console.log(JSON.stringify({ order, disk, early, final }));
+    return { disk, final };
+  };
+  for (const order of ["contacts-first", "preferences-first"]) {
+    const { disk, final } = await reloadWith(order);
+    assert.equal(disk, "cards");
+    assert.equal(final.reads, 1, order + "：偏好恰好读取一次");
+    assert.deepEqual([final.view, final.display, final.cards], ["cards", "grid", 4], order + "：偏好读完后应排成卡片");
+    assert.deepEqual(await shown(), list, order + "：重载后卡片显示的状态仍与列表一致");
+    await openSettings();
+    assert.equal(await read(() => document.querySelector("[data-testid='appearance-view']").value), "cards", order);
+    await closeSettings();
+    assert.equal(saved().pages.contacts.view, "cards", order + "：读取不改写偏好");
+  }
+  // 对照：磁盘上改成列表后重载，读完后显示列表。同步点和断言确实读取恢复结果，而不是等来固定答案。
+  writeFileSync(join(app.getPath("userData"), "appearance.json"),
+    JSON.stringify({ ...saved(), pages: { ...saved().pages, contacts: { view: "list", palette: "skin" } } }));
+  const control = await reloadWith("contacts-first");
+  assert.deepEqual([control.disk, control.final.view, control.final.cards], ["list", "list", 0]);
+  assert.notEqual(control.final.display, "grid");
+  assert.deepEqual(await shown(), list, "对照：列表显示与最初一致");
 
   assert.deepEqual(writes, [], "切换视图不应产生任何产品写操作");
   console.log("通讯录列表与卡片视图经设置入口切换：同一份数据显示的状态一致，搜索词保留，只改本页记录，窄窗不溢出，重载后保留，产品写操作为零。");
