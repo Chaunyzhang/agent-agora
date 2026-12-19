@@ -73,7 +73,8 @@ test("已有联系人未加入通信仍可找，查看、启停、星标不产�
   assert.equal(on.blocked, "not_joined");
   await assert.rejects(call({ action: "send", target, content: "hi", request_id: "k" }), /not_joined/);
   assert.equal((await power("join")).can_send, true);
-  assert.equal((await power("stop")).blocked, "offline");
+  const standby = await power("stop");
+  assert.deepEqual([standby.blocked, standby.can_wake, standby.can_send, standby.connected], [null,true,true,false]);
   await call({ action: "star", ...target, starred: true });
   await close();
   const next = await start(t, opts);

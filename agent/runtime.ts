@@ -1,9 +1,22 @@
 import { realpathSync } from "node:fs";
-import type { Adapter, AgentObservation, Connection, Context, Control, Finished, Hooks, Outcome, Run, RunEvent, Session } from "./contract.ts";
+import type { Adapter, AgentObservation, Connection, Context, Control, Finished, Hooks, InputResult, Outcome, Run, Session, SubmitInput } from "./contract.ts";
 import { SessionStore } from "./session-store.ts";
 
 function valid(value: string) {
   return typeof value === "string" && value.length > 0 && value.isWellFormed() && !value.includes("\0");
+}
+
+async function dispatchInput(closed: AbortSignal, submit: SubmitInput, text: string): Promise<InputResult> {
+  if (closed.aborted) return "unavailable";
+  // Once dispatched, losing the execution before its receipt does not prove non-delivery.
+  const interrupted = Promise.withResolvers<InputResult>();
+  const abort = () => interrupted.resolve("unknown");
+  closed.addEventListener("abort", abort, { once: true });
+  try {
+    const result = await Promise.race([submit(text), interrupted.promise]);
+    return result === "accepted" || result === "unavailable" ? result : "unknown";
+  } catch { return "unknown"; }
+  finally { closed.removeEventListener("abort", abort); }
 }
 
 export type SessionValidation = {
@@ -267,8 +280,8 @@ export class AgentRuntime {
     const ids = { run_id, session_id };
     const signal = AbortSignal.any([cancel.signal, dispose.signal]);
     let text = "";
-    const notify = (event: RunEvent) => {
-      try { Promise.resolve(hooks.onEvent?.(event)).catch(() => {}); }
+    const notify = (send: () => void) => {
+      try { Promise.resolve(send()).catch(() => {}); }
       catch { /* Observers cannot change execution results. */ }
     };
     let connecting: Promise<Connection> | undefined;
@@ -282,7 +295,7 @@ export class AgentRuntime {
         }
         return link.control(run);
       }
-      let target: Pick<Connection, "execute">;
+      let target: Pick<Connection, "execute"> & { ended?: AbortSignal };
       if (driver.connect) {
         connecting = this.#connect(session, driver, signal);
         try { target = await connecting; }
@@ -305,7 +318,7 @@ export class AgentRuntime {
         emit: update => {
           if (signal.aborted) return;
           if (update.type === "output") text = update.mode === "append" ? text + update.text : update.text;
-          notify({ ...update, ...ids });
+          notify(() => hooks.onEvent?.({ ...update, ...ids }));
         },
         approve: async request => {
           if (signal.aborted || !driver.capabilities.permission) return false;
@@ -316,6 +329,17 @@ export class AgentRuntime {
           } catch { return false; }
         },
       };
+      if (hooks.onInputReady) {
+        const closed = target.ended ? AbortSignal.any([signal, target.ended]) : signal;
+        context.offerInput = submit => {
+          if (closed.aborted) return;
+          const send: SubmitInput = async text => {
+            if (closed.aborted || !valid(text) || !this.#allowed(session)) return "unavailable";
+            return dispatchInput(closed, submit, text);
+          };
+          notify(() => hooks.onInputReady?.({ ...ids }, send));
+        };
+      }
       return target.execute(context);
     };
 
@@ -364,7 +388,7 @@ export class AgentRuntime {
     this.#store.finish(run_id, result, stopped);
     this.#report(operation, session_id, run_id, result);
     const event: Finished = { type: "finished", ...ids, ...result, text };
-    notify({ ...event });
+    notify(() => hooks.onEvent?.({ ...event }));
     return event;
   }
 

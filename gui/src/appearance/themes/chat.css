@@ -1,0 +1,300 @@
+/*
+ * 对话面板：标题栏操作、历史消息、处理经过和输入区。
+ * 原先的 #chat、#history、#composer、#back、#join 等改用同名语义类。
+ * 历史列表同时认 role="log"，输入区同时认 .chat 下的直属表单。
+ * 须在 base.css 与 directory.css 之后载入。
+ */
+
+/* ---------- 标题栏 ---------- */
+
+.back {
+  margin-left: -6px;
+}
+
+.session-details {
+  padding: 4px 6px;
+  color: var(--accent);
+}
+
+.join:is(.power, button) {
+  padding-inline: 10px;
+  color: var(--accent);
+}
+
+/* ---------- 历史消息 ---------- */
+
+:is(.history, [role='log']) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--history-gap);
+  padding: var(--history-pad) var(--gutter);
+  user-select: text;
+}
+
+:is(.history, [role='log']) > p {
+  margin: auto;
+}
+
+.earlier {
+  align-self: center;
+  color: var(--accent);
+  font-size: 13px;
+}
+
+:is(.history, [role='log']) article {
+  display: grid;
+  align-self: flex-start;
+  justify-items: start;
+  gap: 5px;
+  max-width: 78%;
+}
+
+:is(.history, [role='log']) article.mine {
+  align-self: flex-end;
+  justify-items: end;
+}
+
+:is(.history, [role='log']) article time {
+  margin: 0 2px;
+  overflow-wrap: anywhere;
+}
+
+:is(.history, [role='log']) article.mine time {
+  text-align: right;
+}
+
+/* 气泡：消息正文是 article 的直属 div，接力消息的正文在 details 里。 */
+:is(.history, [role='log']) article > div,
+:is(.history, [role='log']) article > details > div {
+  padding: var(--bubble-pad);
+  border-radius: 4px 13px 13px;
+  font-size: 15px;
+  line-height: 1.65;
+  background: var(--pale);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+:is(.history, [role='log']) article.mine > div,
+:is(.history, [role='log']) article.mine > details > div {
+  border-radius: 13px 4px 13px 13px;
+  background: var(--active);
+}
+
+/* 流式预览：尚未成为正式消息，用次要文字色区分。 */
+:is(.history, [role='log']) article.progress > div,
+:is(.history, [role='log']) article.progress small {
+  color: var(--muted);
+}
+
+/* 按住「立即发送」或「取消」期间，预览行保持按下时的高度，按钮不会从指针下移走。 */
+:is(.history, [role='log']):has(:is(.send-now, .cancel-turn):active) .progress {
+  display: var(--held-preview, grid);
+  flex: none;
+  height: var(--held-height, auto);
+  overflow: hidden;
+}
+
+/* Agent 之间的往来 */
+:is(.history, [role='log']) article[data-direction] {
+  overflow-wrap: anywhere;
+}
+
+:is(.history, [role='log']) article[data-direction] time {
+  color: var(--muted);
+}
+
+:is(.history, [role='log']) article details {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:is(.history, [role='log']) article summary {
+  padding: 3px 2px;
+  color: var(--accent);
+}
+
+:is(.history, [role='log']) article summary:hover {
+  color: var(--accent-hover);
+}
+
+:is(.history, [role='log']) article > details[open] > div {
+  margin-top: 5px;
+}
+
+/* ---------- 回执与排队操作 ---------- */
+
+.receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: 4px;
+}
+
+.receipt time {
+  flex: 0 1 auto;
+}
+
+.send-now,
+.cancel-turn {
+  padding: 2px 7px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--pale);
+}
+
+.cancel-turn {
+  color: var(--muted);
+  background: transparent;
+}
+
+.send-now:hover {
+  background: var(--active);
+}
+
+/* ---------- 处理经过 ---------- */
+
+.activity-toggle,
+.activity-refresh {
+  padding: 2px 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.activity-toggle::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.activity-toggle[aria-expanded='true']::after {
+  transform: translateY(1px) rotate(225deg);
+}
+
+.activity-toggle[aria-expanded='true'],
+.activity-toggle:hover,
+.activity-refresh {
+  color: var(--accent);
+}
+
+:is(.history, [role='log']) article.mine:has(.activity) {
+  grid-template-columns: minmax(0, 1fr);
+  width: min(440px, 100%);
+  max-width: 100%;
+}
+
+.activity {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--round-panel);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.activity-refresh {
+  float: right;
+  margin: -2px -5px 0 8px;
+}
+
+.activity small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.activity b {
+  display: block;
+  margin-top: 5px;
+  font-weight: 500;
+}
+
+.activity ol {
+  margin: 9px 0 0;
+  padding: 9px 0 0 22px;
+  border-top: 1px solid var(--line);
+}
+
+.activity li + li {
+  margin-top: 9px;
+}
+
+.activity li::marker {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* ---------- 输入区 ---------- */
+
+:is(.composer, .chat > form) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin: var(--composer-space) var(--gutter) var(--composer-bottom);
+  padding: var(--composer-pad);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round-panel);
+}
+
+/* 聚焦提示画在整个输入区上，内部文本框不再单独描边。 */
+:is(.composer, .chat > form):focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--focus);
+}
+
+:is(.composer, .chat > form) textarea {
+  grid-column: 1 / -1;
+}
+
+:is(.composer, .chat > form) textarea:focus-visible {
+  outline: none;
+}
+
+/* 禁止发送时整块变灰，状态文字仍然保留。 */
+:is(.composer, .chat > form):has(textarea:disabled) {
+  background: var(--pale);
+}
+
+:is(.composer, .chat > form) svg {
+  width: 16px;
+  height: 16px;
+}
+
+.send-actions {
+  display: flex;
+}
+
+.control-compact {
+  padding: 6px 10px;
+  color: var(--accent);
+  background: var(--pale);
+}
+
+.control-compact:hover {
+  background: var(--active);
+}
+
+/* 错误与警告文字。警告、禁止状态在两套主题下都保持可见。 */
+.send-status,
+.create-error {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.send-status[data-warning] {
+  color: var(--warning);
+}
+
+@media (max-width: 680px) {
+  /* 未加入通信时仍保留状态和操作，窄窗允许标题栏换行。 */
+  .chat > header {
+    flex-wrap: wrap;
+    padding-block: 6px;
+  }
+}

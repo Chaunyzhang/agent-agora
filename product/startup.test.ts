@@ -90,6 +90,18 @@ test("产品接受正式限制项，并兼容其他入口共用的环境", async
   assert.deepEqual(result, { code: 0, stdout: '{"status":"ready"}', stderr: "" });
 });
 
+test("产品交互规则独立配置，通知清单与发布选择拒绝非法值", async t=>{
+  for(const value of [null, {notify_sessions:true}, {notify_sessions:[""]}, {notify_session:[]}, {host_output:"all"},
+    {relay_on:["other"]}, {relay_on:["reply","reply"]}, {append_replies:"true"}, {queue_by_default:"false"}, {busy_peer_wait_ms:-1},
+    {busy_peer_wait_ms:30001}, {cancel_scope:"all"}]){
+    const bad=await launch(t,"server.ts",{PRODUCT_INTERACTION_RULES:JSON.stringify(value)});
+    assert.equal(bad.code,1);
+    assert.match(bad.stderr,/invalid_interaction_rules/);
+  }
+  const ok=await launch(t,"server.ts",{PRODUCT_INTERACTION_RULES:'{"notify_sessions":[],"host_output":"initial"}'});
+  assert.equal(ok.code,0);
+});
+
 // Control only the outcome of a connection to this test's product socket.
 function intercept(t: TestContext, path: string, onProbe: (socket: Socket) => void) {
   const connect = Socket.prototype.connect;

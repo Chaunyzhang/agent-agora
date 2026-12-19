@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { openActivity } from "./activity.ts";
-import type { Turn } from "./store.ts";
+import { observeTools } from "./tool-activity.ts";
+import { ProductStore, type Turn } from "./store.ts";
+import { migrateProduct } from "../tools/migrate-product.ts";
 
 const turn: Turn = {
   request_id: "private-request-id", peer: "first", message_id: "root-message", run_id: "root-run",
@@ -24,6 +26,78 @@ function home(t: TestContext) {
   }
   return { open, directory, file: join(directory, "activity.sqlite3") };
 }
+
+test("工具记录只扩展属主一致的活动库，旧请求不补造证据，坏记录不影响尝试", t => {
+  const { open, file, directory:homePath } = home(t);
+  const old = open();
+  const scope = old.start(turn)!;
+  scope.begin(null, "first", "second", "send");
+  scope.finish();
+  const prior = old.read(turn);
+  old.close();
+  const fixture = new DatabaseSync(file);
+  fixture.exec("DROP TABLE tool_runs");
+  fixture.close();
+  assert.equal(open("other").read(turn).state, "unavailable");
+  const check = new DatabaseSync(file, { readOnly:true });
+  assert.equal(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='tool_runs'").get(), undefined);
+  check.close();
+  const missing = open();
+  assert.equal(missing.read(turn).state, "unavailable");
+  missing.close();
+  new ProductStore(join(homePath, "product.sqlite3"),"user").close();
+  assert.deepEqual(migrateProduct(homePath,false),["tool_runs"]);
+  migrateProduct(homePath,true);
+  assert.deepEqual(migrateProduct(homePath,false),[]);
+  const db = open();
+  assert.deepEqual(db.read(turn), prior);
+  assert.equal(db.start(turn), undefined);
+  const next = { ...turn, run_id:"second-run", request_id:"new" };
+  const writer = db.start(next)!;
+  writer.begin(null, "first", "second", "reply");
+  const record = observeTools({session_id:next.peer,run_id:next.run_id},writer.tools!);
+  record.finish(true);
+  writer.finish();
+  const original = db.read(next);
+  assert.equal(original.tools?.[0].output, true);
+  db.close();
+  const reopened = open();
+  assert.deepEqual(reopened.read(next), original);
+  reopened.close();
+  const damaged = new DatabaseSync(file);
+  damaged.exec("UPDATE tool_runs SET value='{}'");
+  damaged.close();
+  const after = open();
+  assert.deepEqual(after.read(next), {...original,tools:null});
+  assert.deepEqual(after.read(turn), prior);
+});
+
+test("工具写入失败不重试或关闭原活动记录", t => {
+  const db = home(t).open();
+  const writer = db.start(turn)!;
+  const apply = StatementSync.prototype.run;
+  let faults = 0;
+  const injection = t.mock.method(StatementSync.prototype, "run", function (this: StatementSync, ...args: string[]) {
+    if (this.sourceSQL.includes("INSERT INTO tool_runs")) {
+      faults++;
+      throw new Error("tool_recording_failed");
+    }
+    return Reflect.apply(apply,this,args);
+  });
+  try {
+    const record = observeTools({session_id:turn.peer,run_id:turn.run_id},writer.tools!);
+    record.invocation({session_id:turn.peer,invocation_id:"id",action:"reply",stage:"start",status:"started"});
+    const id = writer.begin(null,"first","second","reply")!;
+    writer.update(id,{delivery:"stored",message_id:"stored-once"});
+    record.finish(true);
+    writer.finish();
+  } finally { injection.mock.restore(); }
+  assert.equal(faults, 1);
+  const activity = db.read(turn);
+  assert.equal(activity.state,"closed");
+  assert.equal(activity.tools,null);
+  assert.deepEqual(activity.attempts.map(a=>a.message_id),["stored-once"]);
+});
 
 test("首次建库写入失败后正式位置仍为空缺，解除故障即可重开", t => {
   const { open, file } = home(t);

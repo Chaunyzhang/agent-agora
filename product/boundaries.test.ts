@@ -20,6 +20,7 @@ test("产品入口无相对路径循环、GUI 或测试夹具依赖", () => {
   const read = (file:string) => readFileSync(join(import.meta.dirname, "..", file), "utf8");
   check("product/server.ts", read);
   check("product/client.mjs", read);
+  check("product/local-launch.mjs", read);
 });
 
 test("依赖检查能识别间接引入的夹具、真实联调入口与反向依赖", () => {

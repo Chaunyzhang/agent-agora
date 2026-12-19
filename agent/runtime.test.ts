@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { MessageLog } from "../message-log.ts";
-import type { Adapter, Context, Execute, RunEvent } from "./contract.ts";
+import type { Adapter, Context, Execute, RunEvent, SubmitInput } from "./contract.ts";
 import { AgentRuntime } from "./runtime.ts";
 
 function workspace(t: TestContext) {
@@ -109,6 +109,100 @@ test("同会话互斥，跨会话并行，取消后隔离迟到片段，观察�
   assert.deepEqual(events.map(e => e.type), ["output", "finished"]);
   assert.equal(rt.cancel("r"), false);
   rt.close();
+});
+
+test("本轮输入逐次核验授权，不开启新执行，旧回调不能转交给后续执行", async t => {
+  const seen: string[] = [], ready: unknown[] = [];
+  let allowed = true, submit: SubmitInput | undefined, late: Context | undefined;
+  let done = Promise.withResolvers<void>();
+  const rt = new AgentRuntime(workspace(t), instances(async ctx => {
+    late = ctx;
+    ctx.offerInput?.(async text => {
+      seen.push(ctx.run.run_id + ":" + text);
+      if (text === "lost") throw new Error("missing receipt");
+      return text === "busy" ? "unavailable" : "accepted";
+    });
+    await done.promise;
+    return { status: "completed" };
+  }), { validation: { requiredOnOpen: () => true, validate: () => allowed } });
+  rt.open("s", "one", tmpdir());
+  const hooks = { onInputReady(target: unknown, send: SubmitInput) {
+    ready.push(target);
+    submit = send;
+    throw new Error("observer");
+  } };
+  let task = rt.run(request, hooks);
+  try {
+    assert.ok(submit);
+    const first = submit;
+    assert.equal(await first("one"), "accepted");
+    allowed = false;
+    assert.equal(await first("revoked"), "unavailable");
+    assert.equal((await rt.run(request, hooks)).type, "duplicate");
+    allowed = true;
+    assert.equal(await first("\0"), "unavailable");
+    assert.equal(await first("busy"), "unavailable");
+    assert.equal(await first("lost"), "unknown");
+    assert.equal(rt.latest("s")?.run_id, "r");
+    done.resolve();
+    assert.equal((await task).status, "completed");
+    const old = late!;
+    done = Promise.withResolvers<void>();
+    task = rt.run({ ...request, run_id: "next" }, hooks);
+    old.offerInput?.(async () => "accepted");
+    assert.equal(await first("stale"), "unavailable");
+    assert.equal(await submit("two"), "accepted");
+    assert.deepEqual(ready, [{ session_id: "s", run_id: "r" }, { session_id: "s", run_id: "next" }]);
+    assert.deepEqual(seen, ["r:one", "r:busy", "r:lost", "next:two"]);
+  } finally { done.resolve(); await task; await rt.close(); }
+});
+
+test("已派发的输入失去回执返回未知，断线、取消、超时和结束后不得再派发", async t => {
+  for (const stop of ["disconnect", "cancel", "timeout", "finish"]) {
+    const ended = new AbortController(), entered = Promise.withResolvers<void>(), done = Promise.withResolvers<void>();
+    const ack = Promise.withResolvers<"accepted">();
+    let submit: SubmitInput | undefined, sent = 0;
+    const driver: Adapter = {
+      adapter: "test", agent: "example", capabilities: { cancel: true },
+      connect: () => ({
+        ended: ended.signal, resume: true, actions: [], async start() { return null; }, async close() {},
+        async execute(ctx) {
+          ctx.offerInput?.(() => { sent++; return ack.promise; });
+          entered.resolve();
+          await done.promise;
+          return { status: ctx.cancel.aborted ? "cancelled" : "completed" };
+        },
+      }),
+    };
+    const rt = new AgentRuntime(workspace(t), new Map([["one", driver]]), { stopMs: 10 });
+    rt.open("s", "one", tmpdir());
+    const task = rt.run(request, { timeoutMs: stop === "timeout" ? 50 : undefined,
+      onInputReady(_, send) { submit = send; } });
+    try {
+      await entered.promise;
+      assert.ok(submit);
+      const pending = submit("in flight");
+      if (stop === "disconnect") ended.abort();
+      else if (stop === "cancel") assert.equal(rt.cancel("r"), true);
+      else if (stop === "finish") { done.resolve(); await task; }
+      else assert.equal((await task).status, "unknown");
+      // A lost provider receipt must not leave the caller blocked after the turn closes.
+      assert.equal(await Promise.race([pending, new Promise(resolve => setImmediate(resolve))]), "unknown", stop);
+      ack.resolve("accepted");
+      assert.equal(await submit("late"), "unavailable", stop);
+      assert.equal(sent, 1);
+    } finally { ack.resolve("accepted"); done.resolve(); await task; await rt.close(); }
+  }
+});
+
+test("旧适配器不提供本轮输入时仍可正常执行", async t => {
+  const rt = new AgentRuntime(workspace(t), instances(async () => ({ status: "completed" })));
+  rt.open("s", "one", tmpdir());
+  let offered = false;
+  try {
+    assert.equal((await rt.run(request, { onInputReady() { offered = true; } })).status, "completed");
+    assert.equal(offered, false);
+  } finally { await rt.close(); }
 });
 
 test("审批默认拒绝，异常与取消期间的异步同意均不能放行", async t => {

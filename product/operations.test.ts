@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { watch } from "node:fs/promises";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -99,11 +100,12 @@ test("同一 ACP 程序从管理与产品入口请求通信，各自的授权只
   assert.equal(new Set([a.info.contact_id, a.info.conversation_id, a.session_id]).size, 3);
   const input = "ask Reviewer";
   // The peer also asks with a wrong title and server, and fails if either is approved.
-  assert.equal(await p.ask(a.target, "direct", input), "unavailable");
+  assert.equal(await p.ask(a.target, "direct", input), "sent");
+  assert.equal((await p.call({ action:"inspect", session_id:b.session_id })).last_run, undefined);
   await p.close();
   const deliveries = () => p.rows("messages", `SELECT "from", "to" FROM messages WHERE content='calculate'`)
     .map(r => [r.from, r.to]);
-  assert.equal(deliveries().length, 0);
+  assert.deepEqual(deliveries(), [[a.session_id, b.session_id]]);
 
   const host = await launchHost(p.directory, instances);
   try {
@@ -119,25 +121,25 @@ test("同一 ACP 程序从管理与产品入口请求通信，各自的授权只
       assert.equal(result.text, expected);
     }
   } finally { await host.stop(); }
-  assert.deepEqual(deliveries(), [[a.session_id, b.session_id]]);
+  assert.deepEqual(deliveries(), Array(2).fill([a.session_id, b.session_id]));
 
-  // Returning to direct chat must not inherit the management grant.
-  await p.open();
+  // Returning to a product that denies send must not inherit the management grant.
+  await p.open({grants:{sessions:[a,b].map(({session_id}) => ({session_id,enabled:["discover","reply"]}))}});
   for (const { session_id } of [a, b]) await p.call({ action: "start", session_id });
   assert.equal(await p.ask(a.target, "after-management", input), "unavailable");
   await p.close();
-  assert.deepEqual(deliveries(), [[a.session_id, b.session_id]]);
+  assert.deepEqual(deliveries(), Array(2).fill([a.session_id, b.session_id]));
 
-  await p.open({ acpIsolationVerified: true, peerTurns: 2 });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 2 });
   for (const { session_id } of [a, b]) await p.call({ action: "start", session_id });
   assert.equal(await p.ask(a.target, "collaboration", input), "heard 42");
   await p.close();
-  assert.deepEqual(deliveries(), Array(2).fill([a.session_id, b.session_id]));
+  assert.deepEqual(deliveries(), Array(3).fill([a.session_id, b.session_id]));
 });
 
 test("产品公开入口 · 三名新联系人双向通信，实际执行与两端收件，重启零重跑", async t => {
   const p = setup(t);
-  await p.open({ acpIsolationVerified: true, peerTurns: 4 });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 4 });
   const [a, b, c] = await Promise.all(["Editor", "Reviewer", "Other"].map(s => p.create(s)));
   assert.ok([a, b, c].every(x => x.info.can_send));
   assert.equal(await p.ask(a.target, "a", "ask Reviewer"), "heard 42");
@@ -145,7 +147,7 @@ test("产品公开入口 · 三名新联系人双向通信，实际执行与两�
   assert.equal(await p.ask(c.target, "c", "ask Reviewer"), "heard 42");
   assert.equal((await p.call({ action: "recent" })).conversations.length, 3);
   for (const { target } of [a, b, c]) assert.equal((await p.call({ action: "history", target })).messages.length, 2);
-  await p.open({ acpIsolationVerified: true, peerTurns: 4 });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 4 });
   assert.equal(await p.ask(a.target, "a", "ask Reviewer"), "heard 42");
   await p.close();
   const rows = p.rows("messages", 'SELECT id, seq, "from", "to", reply_to FROM messages ORDER BY seq');
@@ -161,7 +163,7 @@ test("产品公开入口 · 三名新联系人双向通信，实际执行与两�
 
 test("完整会话 · 两端投影与用户索引分离，翻页、切换和重启保留原消息，收窄权限立即生效", async t => {
   const p = setup(t);
-  await p.open({ acpIsolationVerified: true, peerTurns: 4 });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 4 });
   const [a, b, c] = await Promise.all(["Blue", "Green", "Red"].map(name => p.create(name)));
   const history = (target: object, cursor?: string, limit = 25) =>
     p.call({ action: "history", view: "session", target, limit, cursor });
@@ -214,7 +216,7 @@ test("完整会话 · 两端投影与用户索引分离，翻页、切换和重�
 
 test("完整会话 · 断开产品客户端后按游标补收，两种订阅互不透传", async t => {
   const p = setup(t);
-  await p.open({ acpIsolationVerified:true, peerTurns:4 });
+  await p.open({ acpIsolationVerified:true, peerExecution:"all", peerTurns:4 });
   const a = await p.create("First");
   await p.create("Second");
   async function replay(view?: "session", after?: string) {
@@ -249,11 +251,78 @@ test("代答授权不放开清单外第三人", async t => {
   assert.equal(p.rows("runtime", "SELECT * FROM runs").length, 0);
 });
 
+test("后台代答与协作方独立通知分别授权，发布选择不改变消息和执行", async t => {
+  const p=setup(t);
+  const options={ owner:"me", instances:{ ...instances, notify:driver("fixtures/peer-acp.ts","notify") },
+    acpIsolationVerified:true, peerExecution:"all", peerTurns:2 };
+  await p.open(options);
+  const a=await p.create("Writer"), b=await p.create("Reader","notify");
+  for(const [n,allowed,initial] of [[1,true,false],[2,true,true],[3,false,false]] as const){
+    const interactionRules={notify_sessions:allowed?[b.session_id]:[], host_output:initial?"initial":"last_nonempty"};
+    await p.open({...options,interactionRules});
+    for (const row of [a,b]) await p.call({action:"start",session_id:row.session_id});
+    const request_id="notice-"+n;
+    const cmd={action:"send",target:a.target,request_id,content:"ask Reader"};
+    const turn=await p.finish(request_id,cmd);
+    assert.deepEqual(await p.call(cmd),turn);
+    const user=await p.call({action:"history",target:a.target});
+    assert.equal(user.messages.at(-1).content,initial?"sent":"heard 42");
+    assert.equal(user.messages.at(-1).reply_to,turn.message_id);
+    assert.equal(user.messages.length,2*n);
+    const notices=(await p.call({action:"history",target:b.target})).messages;
+    assert.equal(notices.length,Math.min(n,2));
+    assert.ok(notices.every((m:LetterView)=>m.content==="separate notice" && m.reply_to===null));
+    const activity=await readActivity(p,request_id);
+    assert.equal(activity.attempts.filter((x:{run:unknown})=>x.run).length,2);
+    assert.equal(activity.attempts.filter((x:{to:string})=>x.to==="me").length,Number(allowed));
+  }
+});
+
+type LetterView = { content:string; reply_to:string|null };
+
+test("跨请求忙碌时可按规则等候释放，原消息不重发且允许撤销触发资格", async t => {
+  async function waitUntil(check:()=>Promise<boolean>){
+    const deadline=Date.now()+8000;
+    while(!await check()){
+      assert.ok(Date.now()<deadline,"condition not observed");
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+  }
+  for(const revoke of [false,true]){
+    const p=setup(t);
+    let set!:Parameters<import("./relay-policy.ts").RelayManagement["manage"]>[0];
+    const interactionRules={busy_peer_wait_ms:5000};
+    await p.open({interactionRules,acpIsolationVerified:true,
+      relayManagement:{binding:"a".repeat(64),manage(fn){set=fn;}},
+      instances:{...instances,hold:driver("fixtures/peer-acp.ts","gated-cancel")}});
+    const a=await p.create("A"),b=await p.create("B","hold");
+    const pair={session_id:a.session_id,target_session_id:b.session_id};
+    const current=async()=> (await p.call({action:"permissions",...pair})).execution;
+    const budget=(await p.call({action:"contacts"})).policy;
+    set({peer_turns:1,expected:{version:budget.version,peer_turns:0}});
+    set({...pair,allowed:true,expected:await current()});
+    await p.call({action:"send",target:b.target,request_id:"other",content:"hold"});
+    try {
+      await p.call({action:"send",request_id:"origin",target:a.target,content:"ask B"});
+      await waitUntil(async()=> (await readActivity(p,"origin")).attempts[0]?.received);
+      if(revoke)set({...pair,allowed:false,expected:await current()});
+    } finally { await p.call({action:"cancel",request_id:"other"}); }
+    await waitUntil(async()=> (await p.call({action:"turn",request_id:"origin"})).status==="replied");
+    const result=await readActivity(p,"origin");
+    const action=result.attempts[0];
+    assert.deepEqual([action.delivery,action.received,action.relay,action.reason],
+      ["stored",true,revoke?"blocked":"scheduled",revoke?"peer_execution_denied":null]);
+    assert.equal(result.attempts.length,revoke?1:2);
+    assert.equal(result.attempts.filter((x:{run:unknown})=>x.run).length,revoke?0:1);
+    await p.close();
+  }
+});
+
 test("收件方在发送方结束前执行并回复，同一会话串行处理", async t => {
   const p = setup(t);
   const proof = join(p.directory,"peer-ran");
   const peer = { ...instances.peer,args:[...instances.peer.args,proof] };
-  await p.open({ acpIsolationVerified: true, peerTurns: 4, instances:{peer} });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 4, instances:{peer} });
   const a = await p.create("Writer");
   await p.create("Reader");
   assert.equal(await p.ask(a.target,"slow","ask Reader"),"heard 42");
@@ -264,13 +333,18 @@ test("混合并发：用户追加先写入，原请求的接力先执行，独�
   const p = setup(t);
   const gate = join(p.directory, "release-peer");
   const peer = { ...instances.peer, args: [...instances.peer.args, join(p.directory,"answered"), gate] };
-  await p.open({ acpIsolationVerified: true, peerTurns: 2, instances: { peer } });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 2, instances: { peer } });
   const a = await p.create("Writer"), b = await p.create("Reader"), c = await p.create("Other");
   const first = { action: "send", target: a.target, request_id: "root", content: "ask Reader" };
   const next = { ...first, request_id: "next", content: "next question" };
+  let received = false, running = false, checked = false;
   for await (const e of p.events({ view:"session", signal: AbortSignal.timeout(15_000) })) {
     if (e.type === "ready") await p.call(first);
-    if (e.type === "peer_message" && e.message.peer.to === b.session_id && e.message.peer.direction === "incoming") {
+    if (e.type === "peer_message" && e.message.peer.to === b.session_id && e.message.peer.direction === "incoming") received = true;
+    // Incoming messages can precede the sender's receipt. Wait for actual occupation too.
+    if (e.type === "contact" && e.contact.session_id === b.session_id && e.contact.state === "running") running = true;
+    if (received && running && !checked) {
+      checked = true;
       try {
         const contacts = (await p.call({action:"contacts"})).contacts;
         const root = contacts.find((row: any) => row.session_id === a.session_id);
@@ -290,8 +364,8 @@ test("混合并发：用户追加先写入，原请求的接力先执行，独�
     if (e.type === "turn" && e.turn.request_id === "next" && e.turn.status === "replied") break;
   }
   const { messages } = await p.call({ action:"history", target:a.target, view:"session" });
-  // The ACP double echoes the first line followed by the host instructions.
-  assert.deepEqual(messages.map((m:any)=>m.content.split("\n")[0]),
+  assert.ok(checked);
+  assert.deepEqual(messages.map((m:any)=>m.content),
     ["ask Reader","calculate","next question","42","heard 42","next question"]);
   for (const [reply, original] of [[3,1],[4,0],[5,2]]) {
     assert.equal(messages[reply].reply_to,messages[original].id);
@@ -302,25 +376,99 @@ test("混合并发：用户追加先写入，原请求的接力先执行，独�
   assert.ok(runs.every(row=>row.status==="completed"));
 });
 
+test("后台代答零额度也保留双方可核对的收件活动，提示与重试不改变原回复", async t => {
+  const p = setup(t);
+  await p.open();
+  const a = await p.create("First"), b = await p.create("Second");
+  const turn = await post(p,a.target,"ask Second","zero");
+  const report = await readActivity(p,"zero");
+  const [item] = report.attempts;
+  assert.deepEqual([item.delivery,item.received,item.relay,item.reason,item.run],
+    ["stored",true,"blocked","peer_turn_limit",null]);
+  assert.deepEqual([turn.status,turn.notice,turn.error],["replied","peer_turn_limit",null]);
+  await p.open({peerExecution:"all",peerTurns:2,acpIsolationVerified:true});
+  for (const {session_id} of [a,b]) await p.call({ action:"start",session_id });
+  assert.deepEqual(await p.call({action:"send",request_id:"zero",target:a.target,content:"ask Second"}),turn);
+  assert.deepEqual(await readActivity(p,"zero"),report);
+  await p.close();
+  assert.equal(p.rows("messages","SELECT id FROM messages").length,3);
+  assert.equal(p.rows("runtime","SELECT run_id FROM runs").length,1);
+});
+
+test("后台代答的同伴没有发回消息，只发布原始回答一次，沉默不产生警告", async t => {
+  const p = setup(t);
+  await p.open({peerExecution:"all",peerTurns:2,acpIsolationVerified:true});
+  const a = await p.create("Editor"), b = await p.create("Silent");
+  await p.open({peerExecution:"all",peerTurns:2,acpIsolationVerified:true,
+    grants:{sessions:[{session_id:a.session_id,enabled:["discover","send","reply"]},
+      {session_id:b.session_id,enabled:["discover","send"]}]}});
+  for (const {session_id} of [a,b]) await p.call({action:"start",session_id});
+  const turn = await post(p,a.target,"ask Silent","quiet");
+  assert.deepEqual([turn.status,turn.notice,turn.error],["replied",undefined,null]);
+  assert.deepEqual((await readActivity(p,"quiet")).attempts.map((a:any)=>[a.delivery,a.received,a.relay]),
+    [["stored",true,"scheduled"]]);
+  const {messages} = await p.call({action:"history",target:a.target});
+  assert.deepEqual(messages.map((m:{content:string})=>m.content),["ask Silent","sent"]);
+  assert.equal((await readActivity(p,"quiet")).attempts[0].run.status,"completed");
+});
+
+test("额度、消息触发执行许可与发送方向各自独立，回复同样要检查反向", async t => {
+  const p = setup(t);
+  const positive = { peerTurns: 2, acpIsolationVerified: true };
+  await p.open(positive);
+  const a = await p.create("甲"), b = await p.create("乙");
+  const from = a.session_id, to = b.session_id;
+  const dir = () => p.call({ action:"permissions", session_id:from, target_session_id:to });
+  const reopen = async (cfg: object) => {
+    await p.open({ ...positive, ...cfg });
+    for (const session_id of [from,to]) await p.call({ action:"start",session_id });
+  };
+  const noGrant = await post(p,a.target,"ask 乙","no-grant");
+  assert.equal((await p.call({action:"inspect", session_id:to})).last_run,undefined);
+  assert.equal((await dir()).execution.allowed,false);
+  assert.equal((await dir()).relay.blocked,"peer_execution_denied");
+  const [attempt] = (await readActivity(p,"no-grant")).attempts;
+  assert.deepEqual([attempt.delivery,attempt.reason,attempt.run],["stored","peer_execution_denied",null]);
+  assert.deepEqual([noGrant.status,noGrant.notice,attempt.received],["replied","peer_execution_denied",true]);
+  await reopen({peerExecution:[{from,to}]});
+  assert.equal((await dir()).execution.allowed,true);
+  const oneWay = await post(p,a.target,"ask 乙","one-way");
+  assert.deepEqual([oneWay.status,oneWay.notice],["replied","peer_execution_denied"]);
+  const [first,reply] = (await readActivity(p,"one-way")).attempts;
+  assert.equal(first.run.session_id,to);
+  assert.deepEqual([reply.reply_to,reply.delivery,reply.reason,reply.run],
+    [first.message_id,"stored","peer_execution_denied",null]);
+  await reopen({peerExecution:"all",peerTurns:0});
+  assert.equal((await dir()).execution.allowed,true);
+  assert.equal((await dir()).relay.blocked,"peer_turn_limit");
+  assert.equal(await p.ask(a.target,"no-budget","ask 乙"),"sent");
+  await reopen({peerExecution:"all"});
+  assert.equal(await p.ask(a.target,"full","ask 乙"),"heard 42");
+  assert.deepEqual(await p.call({action:"send",target:a.target,content:"ask 乙",request_id:"no-grant"}),noGrant);
+  await p.close();
+  const rows = p.rows("runtime","SELECT session_id FROM runs ORDER BY rowid");
+  assert.deepEqual(rows.map(r=>r.session_id),[from,from,to,from,from,to,from]);
+  assert.equal(p.rows("messages","SELECT id FROM messages").length,14);
+});
+
 test("默认配置可聊第三人。未授权协作、越界读取、超额轮次均有反例", async t => {
   const p = setup(t);
   await p.open();
   const a = await p.create("A"), b = await p.create("B"), c = await p.create("Third");
   assert.equal(await p.ask(c.target, "third", "ordinary"), "ordinary");
-  assert.equal(await p.ask(a.target, "no-peer", "ask B"), "unavailable");
+  assert.equal(await p.ask(a.target, "no-peer", "ask B"), "sent");
+  assert.equal((await p.call({action:"inspect",session_id:b.session_id})).last_run,undefined);
   await assert.rejects(p.call({ action:"send", target:a.target, content:"open", read_workspace:true,
     request_id:"read" }), /forbidden/);
-  await p.open({ acpIsolationVerified: true, peerTurns: 1 });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 1 });
   for (const x of [a,b]) await p.call({ action:"start",session_id:x.session_id });
-  for await (const e of p.events({signal:AbortSignal.timeout(6000)})) {
-    if (e.type === "ready") await p.call({ action:"send",target:a.target,content:"ask B",request_id:"limit" });
-    if (e.type === "turn" && e.turn.error) { assert.equal(e.turn.error,"peer_turn_limit"); break; }
-    if (e.type === "turn") assert.notEqual(e.turn.status, "replied");
-  }
+  assert.equal(await p.ask(a.target,"limit","ask B"),"sent");
+  const last = (await readActivity(p,"limit")).attempts.at(-1);
+  assert.deepEqual([last.delivery,last.reason,last.run],["stored","peer_turn_limit",null]);
   await p.close();
   const letters = p.rows("messages", 'SELECT "from", "to" FROM messages');
-  assert.equal(letters.filter(x=>x.from===a.session_id && x.to===b.session_id).length, 1);
-  assert.equal(letters.filter(x=>x.from===b.session_id).length, 0);
+  assert.equal(letters.filter(x=>x.from===a.session_id && x.to===b.session_id).length, 2);
+  assert.equal(letters.filter(x=>x.from===b.session_id).length, 1);
   assert.equal(p.rows("runtime","SELECT * FROM runs").length, 4);
 });
 
@@ -328,17 +476,21 @@ test("两个独立用户请求同时尝试借用对方，互不等待或抢占�
   const p = setup(t);
   const mutual = (from:string,to:string) => ({ ...instances.peer,
     args:[instances.peer.args[0],"mutual",join(p.directory,from),join(p.directory,to)] });
-  await p.open({instances:{a:mutual("a","b"),b:mutual("b","a")},peerTurns:2,acpIsolationVerified:true});
+  await p.open({instances:{a:mutual("a","b"),b:mutual("b","a")},peerExecution:"all", peerTurns:2,acpIsolationVerified:true});
   const a = await p.create("Alice","a"), b = await p.create("Bob","b");
-  const refused = await Promise.all([post(p,a.target,"ask Bob"),post(p,b.target,"ask Alice")]);
-  assert.deepEqual(refused.map(x=>x.error),["peer_busy","peer_busy"]);
+  const sent = await Promise.all([post(p,a.target,"ask Bob","a1"),post(p,b.target,"ask Alice","b1")]);
+  assert.deepEqual(sent.map(x=>x.status),["replied","replied"]);
+  for (const request of ["a1","b1"]) {
+    const [item] = (await readActivity(p,request)).attempts;
+    assert.deepEqual([item.delivery,item.reason,item.run],["stored","peer_busy",null]);
+  }
   for (const [name,session] of [["a",a],["b",b]] as const) {
-    assert.equal(readFileSync(join(p.directory,name+".done"),"utf8"),"unavailable");
+    assert.equal(readFileSync(join(p.directory,name+".done"),"utf8"),"sent");
     assert.equal((await p.ask(session.target,name,"next")).split("\n")[0],"next");
   }
   await p.close();
   assert.equal(p.rows("runtime","SELECT run_id FROM runs").length,4);
-  assert.equal(p.rows("messages","SELECT id FROM messages").length,6);
+  assert.equal(p.rows("messages","SELECT id FROM messages").length,10);
 });
 
 test("首条写入未核实时不开排队入口，取消不能提前承诺，后续独立提交仍可执行", async t => {
@@ -374,7 +526,7 @@ test("等待停止确认时重复立即发送不打断两次，其他目标和�
   const p = setup(t);
   const gate = join(p.directory,"ack");
   const peer = {...instances.peer,args:[instances.peer.args[0],"gated-cancel",gate]};
-  await p.open({instances:{peer},peerTurns:2,acpIsolationVerified:true});
+  await p.open({instances:{peer},peerExecution:"all", peerTurns:2,acpIsolationVerified:true});
   const {target,session_id} = await p.create("A");
   const send = (request_id:string) => p.call({action:"send",target,request_id,content:request_id});
   await send("hold");
@@ -409,7 +561,7 @@ test("等待停止确认时重复立即发送不打断两次，其他目标和�
 test("打断正在接力的请求，发起方与接力方都停止，独立请求继续，优先项只执行一次", async t => {
   const p = setup(t);
   const peer = {...instances.peer,args:[instances.peer.args[0],"hold-relay"]};
-  await p.open({instances:{peer},peerTurns:2,acpIsolationVerified:true,runTimeoutMs:6000});
+  await p.open({instances:{peer},peerExecution:"all", peerTurns:2,acpIsolationVerified:true,runTimeoutMs:6000});
   const a = await p.create("A"), b = await p.create("B"), c = await p.create("C");
   const send = (request_id:string, content:string) => p.call({action:"send",target:a.target,request_id,content});
   for await (const e of p.events({signal:AbortSignal.timeout(9000)})) {
@@ -440,7 +592,7 @@ test("底层超时已请求停止，再打断未获受理时不改变排队顺�
   const p = setup(t);
   const gate = join(p.directory,"ack");
   const peer = {...instances.peer,args:[instances.peer.args[0],"gated-cancel",gate]};
-  await p.open({instances:{peer},peerTurns:2,acpIsolationVerified:true,runTimeoutMs:1200});
+  await p.open({instances:{peer},peerExecution:"all", peerTurns:2,acpIsolationVerified:true,runTimeoutMs:1200});
   const {target} = await p.create("A");
   const send = (request_id:string) => p.call({action:"send",target,request_id,content:request_id});
   const changes = watch(p.directory,{signal:AbortSignal.timeout(6000)});
@@ -608,7 +760,7 @@ test("大回复只存一封正式回信，重启后原文一致，受限联系�
   assert.equal(p.rows("runtime", "SELECT run_id FROM runs").length, 2);
 });
 
-test("忙时明确排队、取消后续跑，离线须显式唤醒", async t => {
+test("忙时明确排队、取消后续跑，禁止唤醒时拒绝待机执行，普通发送按需连接", async t => {
   const p = setup(t);
   await p.open({ runTimeoutMs: 5000 });
   const { target, session_id } = await p.create("queue", "std");
@@ -628,8 +780,8 @@ test("忙时明确排队、取消后续跑，离线须显式唤醒", async t => 
   assert.deepEqual(contents, ["stop", ...order, ...order]);
   await p.call({ action: "stop", session_id });
   const last = { ...send, content: "up", request_id: "d" };
-  await assert.rejects(p.call(last), /offline/);
-  await p.finish("d", { ...last, wake: true });
+  await assert.rejects(p.call({ ...last, wake:false }), /offline/);
+  await p.finish("d", last);
   assert.equal((await p.call({ action: "turn", request_id: "a" })).error, "cancelled");
 });
 
@@ -763,7 +915,7 @@ test("即使工作目录已受信，协作也不能同时授权读取", async t 
   await p.open(options);
   const {session_id,contact_id} = await p.call({action:"create", instance_id:"local", title:"local", request_id:"local"});
   assert.equal((await p.call({action:"inspect",session_id})).can_read_workspace,true);
-  await p.open({...options,peerTurns:2});
+  await p.open({...options,peerExecution:"all", peerTurns:2});
   assert.equal((await p.call({action:"inspect",session_id})).can_read_workspace,false);
   await assert.rejects(p.call({action:"send",target:{contact_id},read_workspace:true,
     request_id:"read",content:"read"}),/forbidden/);
@@ -774,7 +926,7 @@ test("发现可见但拒绝发送，不能占用收件方或吞掉原会话的�
   const p = setup(t);
   await p.open({ owner:"owner" });
   const a = await p.create("Writer"), b = await p.create("Reader");
-  await p.open({ owner:"owner", peerTurns:2, acpIsolationVerified:true, communication:{rules:[
+  await p.open({ owner:"owner", peerExecution:"all", peerTurns:2, acpIsolationVerified:true, communication:{rules:[
     { from:"owner", discover:[], send:[a.session_id,b.session_id] },
     { from:a.session_id, discover:[b.session_id], send:["owner"] },
     { from:b.session_id, discover:[a.session_id], send:["owner",a.session_id] },
@@ -802,7 +954,7 @@ async function post(p: ReturnType<typeof setup>, target: object, content: string
   assert.fail("missing turn");
 }
 
-test("自主发布 · 离线或明确不排队时仅存储，普通追加默认排队，越权零写入", async t => {
+test("自主发布 · 禁止唤醒或明确不排队时仅存储，普通追加默认排队，越权零写入", async t => {
   const p=setup(t);
   await p.open({ ...autonomous, owner:"me",replySessions:[] });
   const a=await p.create("A"), b=await p.create("B");
@@ -810,7 +962,7 @@ test("自主发布 · 离线或明确不排队时仅存储，普通追加默认�
     {from:"me",discover:[],send:[a.session_id]},
   ] } });
   const send={ action:"send",target:a.target,content:"silent",request_id:"stopped" };
-  const first=await p.call(send);
+  const first=await p.call({...send,wake:false});
   assert.deepEqual([first.status, first.notice, first.stored],["stored_only","offline",true]);
   await assert.rejects(p.call({...send,request_id:"denied",target:b.target}),/forbidden/);
   const online=await p.call({action:"start",session_id:a.session_id});
@@ -828,24 +980,24 @@ test("自主发布 · 离线或明确不排队时仅存储，普通追加默认�
   assert.equal(p.rows("runtime","SELECT run_id FROM runs").length,2);
 });
 
-test("自主投信 · 关闭接力仍能通过 ACP 发信，开启后离线与额度均不吞信", async t => {
+test("自主发布 · 零额度允许发送，有额度允许按需连接并双向接力", async t => {
   for (const limit of [0,2,1]) {
     const p=setup(t);
-    await p.open({...autonomous,peerTurns:limit,replySessions:[]});
+    await p.open({...autonomous,peerExecution:"all", peerTurns:limit,replySessions:[]});
     const a=await p.create("A"), b=await p.create("B");
     if (limit===2) await p.call({action:"stop", session_id:b.session_id});
     const result=await post(p,a.target,"forward B");
-    assert.equal(result.notice,limit===2?"peer_offline":limit===1?"peer_turn_limit":null);
+    assert.equal(result.notice,limit===2?null:"peer_turn_limit");
     const history=await p.call({action:"history",target:b.target,view:"session"});
     const peer=history.messages.filter((m:any)=>m.peer);
-    assert.equal(peer.length,limit===1?2:1);
+    assert.equal(peer.length,limit ? 2 : 1);
     assert.equal(peer[0].peer.from,a.session_id);
-    if (limit===1) {
+    if (limit) {
       assert.equal(peer[1].reply_to,peer[0].id);
       assert.deepEqual(history.messages.map((m:any)=>m.content),["question","greeting","answer"]);
     }
     await p.close();
-    assert.equal(p.rows("runtime","SELECT status FROM runs").length,limit===1?2:1);
+    assert.equal(p.rows("runtime","SELECT status FROM runs").length,limit+1);
   }
 });
 
@@ -853,12 +1005,12 @@ test("自主投信 · 其他请求占用收件人不抢占，撤销发信后不�
   const p=setup(t);
   await assert.rejects(p.open({publisher:"on"}), /invalid_publisher/);
   await assert.rejects(p.open({publisher:"agent"}), /acp_isolation_required/);
-  await p.open({...autonomous,peerTurns:3});
+  await p.open({...autonomous,peerExecution:"all", peerTurns:3});
   const a=await p.create("A"), b=await p.create("B");
   await p.call({action:"send",target:b.target,content:"slow",request_id:"other"});
   const sent=await post(p,a.target,"forward B");
   assert.equal(sent.notice,"peer_busy");
-  await p.open({...autonomous,peerTurns:3,grants:{sessions:[{session_id:a.session_id,enabled:["discover","reply"]}]}});
+  await p.open({...autonomous,peerExecution:"all", peerTurns:3,grants:{sessions:[{session_id:a.session_id,enabled:["discover","reply"]}]}});
   for(const who of [a,b]) await p.call({action:"start",session_id:who.session_id});
   await post(p,a.target,"forward B","revoked");
   await p.close();
@@ -890,7 +1042,7 @@ test("自主发布 · 自发两封、静默、普通输出、主动回复和重�
 
 test("自主发布 · 跨会话自主问候、回复原信、向原用户回信，重启保留完整关联",async t=>{
   const p=setup(t);
-  await p.open({...autonomous,peerTurns:2});
+  await p.open({...autonomous,peerExecution:"all", peerTurns:2});
   const a=await p.create("A"), b=await p.create("B");
   const turn=await post(p,a.target,"forward B");
   assert.equal(turn.status,"replied");
@@ -987,7 +1139,7 @@ test("自主通信 · 只撤掉 send 仍能回旧信，撤掉目标授权同时�
 
 test("请求活动 · 后台代答按原请求关联两次通信和三次执行，重复查询、重启和重复提交均不触发新执行", async t => {
   const p = setup(t);
-  const options = { acpIsolationVerified: true, peerTurns: 4 };
+  const options = { acpIsolationVerified: true, peerExecution:"all", peerTurns: 4 };
   await p.open(options);
   const a = await p.create("Editor"), b = await p.create("Reviewer");
   const request_id = "activity-roundtrip";
@@ -1033,9 +1185,79 @@ function readActivity(p: ReturnType<typeof setup>, request_id: string) {
   return p.call({ action: "request_activity", request_id, view: "session" });
 }
 
+test("工具经历 · 逐轮核对普通输出、审批、MCP 动作与保存证据，重启不串号", async t => {
+  const p = setup(t);
+  const options = { acpIsolationVerified:true, peerExecution:"all", peerTurns:2 };
+  const logDirectory = join(p.directory,"logs");
+  await p.open({...options,logDirectory});
+  const a = await p.create("Editor"), b = await p.create("Reviewer");
+  const request_id = "observe-roundtrip";
+  await p.ask(a.target,request_id,"ask Reviewer");
+  const before = await readActivity(p,request_id);
+  const [sent,replied] = before.attempts;
+  assert.equal(before.tool_activity?.state,"closed");
+  const [first,peer,followup] = before.tool_activity.runs;
+  assert.deepEqual([first.run_id,peer.run_id,followup.run_id],
+    [before.root_run.run_id,sent.run.run_id,replied.run.run_id]);
+  assert.equal(peer.session_id,b.session_id);
+  assert.deepEqual([first.output,peer.output,followup.output],[true,true,true]);
+  assert.deepEqual(peer.tools.map((x:{approval:string})=>x.approval),["denied","denied","allowed"]);
+  assert.equal(peer.tools.at(-1).name,"reply");
+  assert.equal(peer.actions.length,1);
+  const [action] = peer.actions;
+  assert.deepEqual([action.name,action.status,action.attempt_id],["reply","completed",replied.id]);
+  assert.equal(first.actions.at(-1).attempt_id,sent.id);
+  assert.notEqual(action.id,peer.tools.at(-1).id);
+  assert.doesNotMatch(JSON.stringify(before.tool_activity),/calculate|answered|permission-|Bash|ask Reviewer/);
+  await p.open(options);
+  const logs = readdirSync(logDirectory).flatMap(f=>readFileSync(join(logDirectory,f),"utf8")
+    .trim().split("\n").map(line=>JSON.parse(line)));
+  const logged = logs.filter(r=>r.operation === "action.reply" && r.requestId === action.id);
+  assert.equal(logged.length,1);
+  assert.deepEqual([logged[0].sessionId,logged[0].status],[b.session_id,"completed"]);
+  assert.doesNotMatch(JSON.stringify(logged),/calculate|answered|permission-|Bash|ask Reviewer/);
+  assert.deepEqual(await readActivity(p,request_id),before);
+  await p.open({sessions:[a.session_id]});
+  const hidden = await readActivity(p,request_id);
+  assert.equal(hidden.tool_activity,undefined);
+  assert.doesNotMatch(JSON.stringify(hidden),new RegExp(b.session_id));
+});
+
+test("工具经历 · 未申请审批、审批被拒、参数错误、找不到原消息和仅输出文字分别记录", async t => {
+  const p = setup(t);
+  await p.open({instances:{ inspect: driver("fixtures/peer-acp.ts","permissions") }});
+  const a = await p.create("Editor","inspect");
+  for (const [request,content] of [
+    ["plain","local text"],
+    ["denied",JSON.stringify({action:"reply",args:{content:"sensitive-value"},ask:true})],
+    ["invalid",JSON.stringify({action:"reply",args:{content:"sensitive-value"}})],
+    ["missing",JSON.stringify({action:"reply",args:{content:"sensitive-value",reply_to:"missing-reference"}})],
+  ]) {
+    await p.ask(a.target,request,content);
+    const result = await readActivity(p,request);
+    assert.equal(result.tool_activity?.state,"closed");
+    assert.deepEqual(result.attempts,[]);
+    const [run] = result.tool_activity.runs;
+    assert.equal(run.output,true);
+    if(request === "denied") {
+      assert.equal(run.tools[0].approval,"denied");
+      assert.equal(run.actions.length,0);
+    } else if (request === "plain") {
+      assert.deepEqual([run.tools,run.actions],[[],[]]);
+    } else {
+      assert.equal(run.tools.length,0);
+      const [action] = run.actions;
+      assert.deepEqual([action.name,action.stage,action.status],["reply","prepare","rejected"]);
+      if (request === "invalid") assert.equal(action.error,"invalid_request");
+      else assert.equal(action.error,"message_unavailable");
+    }
+    assert.doesNotMatch(JSON.stringify(result),/sensitive-value|missing-reference|local text/);
+  }
+});
+
 test("请求活动 · 同向同文和反向请求各自关联原执行，撤销发送权限后保留历史，隐藏会话后不展示关联", async t => {
   const p = setup(t);
-  await p.open({ acpIsolationVerified: true, peerTurns: 2 });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 2 });
   const a = await p.create("Blue"), b = await p.create("Green"), c = await p.create("Red");
   const request_id = "first";
   await p.ask(a.target, request_id, "ask Green");
@@ -1080,7 +1302,7 @@ test("请求活动 · 活动库损坏不影响协作，使用空库时不从历�
   const path = join(p.directory, "activity.sqlite3");
   const marker = "not an activity database";
   writeFileSync(path, marker);
-  const options = { acpIsolationVerified: true, peerTurns: 2 };
+  const options = { acpIsolationVerified: true, peerExecution:"all", peerTurns: 2 };
   await p.open(options);
   const a = await p.create("Writer");
   await p.create("Reader");
@@ -1110,7 +1332,7 @@ test("请求活动 · 活动库损坏不影响协作，使用空库时不从历�
 test("请求活动 · 不同用户请求复用工具发送编号时，后续请求不关联此前的收件、执行或回复", async t => {
   const p = setup(t);
   const sender = driver("fixtures/peer-acp.ts", "repeat-send");
-  const options = { ...autonomous, owner: "me", peerTurns: 2, instances: { ...instances, sender } };
+  const options = { ...autonomous, owner: "me", peerExecution:"all", peerTurns: 2, instances: { ...instances, sender } };
   await p.open(options);
   const a = await p.create("Author", "sender"), b = await p.create("Reader");
   const one = await post(p, a.target, "forward Reader", "one");
@@ -1162,14 +1384,19 @@ test("请求活动 · 不同用户请求复用工具发送编号时，后续请�
 
 for (const publisher of ["host", "agent"] as const) {
   for (const reason of ["peer_busy", "peer_offline", "peer_turn_limit"] as const) {
-    test(`请求活动 · ${publisher} 在 ${reason} 时区分发送前拒绝与落盘后阻止接力`, async t => {
+    test(`请求活动 · ${publisher} 在 ${reason} 时允许保存，单独核对接力受阻的方向与原因`, async t => {
       const p = setup(t);
       const blocker = driver("fixtures/peer-acp.ts", "gated-cancel");
       const limited = reason === "peer_turn_limit";
-      await p.open({ publisher, owner: "me", acpIsolationVerified: true, peerTurns: limited ? 1 : 2,
+      await p.open({ publisher, owner: "me", acpIsolationVerified: true, peerExecution:"all", peerTurns: limited ? 1 : 2,
         runTimeoutMs: 8000, instances: { ...instances, blocker } });
       const a = await p.create("Source"), b = await p.create("Target", "blocker");
-      if (reason === "peer_offline") await p.call({ action: "stop", session_id: b.session_id });
+      if (reason === "peer_offline") {
+        await p.call({ action: "stop", session_id: b.session_id });
+        // Cold alone is recoverable. A corrupt checkpoint really prevents receiving.
+        const cursor = createHash("sha256").update(b.session_id).digest("hex") + ".cursor";
+        writeFileSync(join(p.directory,cursor), "invalid");
+      }
       if (reason === "peer_busy") {
         await p.call({ action: "send", request_id: "occupied", target: b.target, content: "hold" });
       }
@@ -1177,11 +1404,12 @@ for (const publisher of ["host", "agent"] as const) {
       const request_id = "attempt";
       try {
         const turn = await post(p, a.target, agent ? "forward Target" : "ask Target", request_id);
-        assert.equal(agent ? turn.notice : turn.error, reason);
+        assert.equal(turn.status,agent ? "completed" : "replied");
+        assert.equal(turn.notice, reason);
         const { attempts } = await readActivity(p, request_id);
         const { messages } = await p.call({ action: "history", target: b.target, view: "session" });
         const peers = messages.filter((m: { peer?: unknown }) => m.peer);
-        assert.equal(peers.length, Number(limited) + Number(agent));
+        assert.equal(peers.length, Number(limited) + 1);
         assert.equal(attempts.length, limited ? (agent ? 3 : 2) : 1);
         if (limited) {
           const [first] = attempts;
@@ -1202,7 +1430,7 @@ for (const publisher of ["host", "agent"] as const) {
           limited ? [b.session_id, a.session_id, "reply", attempts[0].id] :
             [a.session_id, b.session_id, "send", null]);
         assert.deepEqual([last.delivery, last.message_id, last.received, last.relay, last.reason, last.run],
-          [agent ? "stored" : "rejected", agent ? peers.at(-1).id : null, null, "blocked", reason, null]);
+          ["stored", peers.at(-1).id, reason === "peer_offline" ? null : true, "blocked", reason, null]);
       } finally {
         if (reason === "peer_busy") await p.call({ action: "cancel", request_id: "occupied" });
       }
@@ -1212,7 +1440,7 @@ for (const publisher of ["host", "agent"] as const) {
   }
 }
 
-test("请求活动 · 关闭接力不报额度耗尽，跨请求回复保留对原消息的引用并归入当前请求", async t => {
+test("请求活动 · 零额度只阻止追加执行，跨请求回复保留对原消息的引用并归入当前请求", async t => {
   const p = setup(t);
   await p.open({ ...autonomous, peerTurns: 0 });
   const a = await p.create("Desk"), b = await p.create("Lab");
@@ -1232,7 +1460,7 @@ test("请求活动 · 关闭接力不报额度耗尽，跨请求回复保留对�
     assert.deepEqual([attempt.action, attempt.parent_id, attempt.message_id, attempt.reply_to],
       [i ? "reply" : "send", null, peers[i].id, peers[i].reply_to]);
     assert.deepEqual([attempt.delivery, attempt.relay, attempt.reason, attempt.run],
-      ["stored", "not_requested", null, null]);
+      ["stored", "blocked", "peer_turn_limit", null]);
   }
   assert.deepEqual(await readActivity(p, "send-once"), first);
   await p.close();
@@ -1242,7 +1470,7 @@ test("请求活动 · 关闭接力不报额度耗尽，跨请求回复保留对�
 
 test("请求活动 · 网关已保存但回执丢失，历史和补收不能替代确认或授权执行", async t => {
   const p = setup(t);
-  const options = { ...autonomous, peerTurns: 2 };
+  const options = { ...autonomous, peerExecution:"all", peerTurns: 2 };
   await p.open(options);
   const a = await p.create("Source"), b = await p.create("Target");
   let dropped = 0;
@@ -1276,7 +1504,7 @@ test("请求活动 · 网关已保存但回执丢失，历史和补收不能替�
 
 test("请求活动 · 消息先于回执到达，待确认期间查询不能误报收件或重复接力", async t => {
   const p = setup(t);
-  await p.open({ acpIsolationVerified: true, peerTurns: 2 });
+  await p.open({ acpIsolationVerified: true, peerExecution:"all", peerTurns: 2 });
   const a = await p.create("Writer"), b = await p.create("Reader");
   const transmit = WebSocket.prototype.send;
   let release: (() => void) | undefined;
@@ -1321,7 +1549,7 @@ test("请求活动 · 中断已开始的接力后提示记录不完整，保留�
   const child = spawn(process.execPath, [join(import.meta.dirname, "server.ts")], {
     cwd: p.directory, stdio: ["ignore", "pipe", "inherit"],
     env: childEnvironment({ HUBDEK_HOME: p.directory, HUBDEK_INSTANCES: JSON.stringify({ peer }),
-      PRODUCT_ACP_ISOLATION_VERIFIED: "1", PRODUCT_PEER_TURNS: "2" }),
+      PRODUCT_ACP_ISOLATION_VERIFIED: "1", PRODUCT_PEER_EXECUTION: JSON.stringify("all"), PRODUCT_PEER_TURNS: "2" }),
   });
   const done = once(child, "exit");
   const request_id = "interrupted";
@@ -1349,7 +1577,7 @@ test("请求活动 · 中断已开始的接力后提示记录不完整，保留�
     await done;
   }
   assert.ok(messageId && witness);
-  await p.open({ instances: { peer }, acpIsolationVerified: true, peerTurns: 2 });
+  await p.open({ instances: { peer }, acpIsolationVerified: true, peerExecution:"all", peerTurns: 2 });
   const recovered = await readActivity(p, request_id);
   assert.deepEqual([recovered.state, recovered.root_run.status, recovered.attempts.length], ["partial", "unknown", 1]);
   const [sent] = recovered.attempts;
@@ -1367,7 +1595,7 @@ test("请求活动 · 中断已开始的接力后提示记录不完整，保留�
 
 test("请求活动 · 仅保存时不执行，撤销发送工具权限后不虚构尝试，查询拒绝客户端指定的身份", async t => {
   const p = setup(t);
-  const options = { ...autonomous, peerTurns: 2 };
+  const options = { ...autonomous, peerExecution:"all", peerTurns: 2 };
   await p.open(options);
   const a = await p.create("Author"), b = await p.create("Lab");
   const send = { action: "send", target: a.target, content: "forward Lab", request_id: "only" };
@@ -1418,7 +1646,7 @@ test("请求活动 · 接力会话已向用户发送通知，执行中和进程�
   const child = spawn(process.execPath, [join(import.meta.dirname, "server.ts")], {
     cwd: p.directory, stdio: ["ignore", "pipe", "inherit"],
     env: childEnvironment({ HUBDEK_HOME: p.directory, HUBDEK_INSTANCES: JSON.stringify({ peer }),
-      PRODUCT_ACP_ISOLATION_VERIFIED: "1", PRODUCT_PEER_TURNS: "2", PRODUCT_PUBLISHER: "agent", PRODUCT_ADDRESS: "me" }),
+      PRODUCT_ACP_ISOLATION_VERIFIED: "1", PRODUCT_PEER_EXECUTION: JSON.stringify("all"), PRODUCT_PEER_TURNS: "2", PRODUCT_PUBLISHER: "agent", PRODUCT_ADDRESS: "me" }),
   });
   const done = once(child, "exit");
   const request_id = "interrupt-after-notice";
@@ -1431,7 +1659,7 @@ test("请求活动 · 接力会话已向用户发送通知，执行中和进程�
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await done;
   }
-  await p.open({ ...autonomous, owner: "me", instances: { peer }, peerTurns: 2 });
+  await p.open({ ...autonomous, owner: "me", instances: { peer }, peerExecution:"all", peerTurns: 2 });
   const restored = await readActivity(p, request_id);
   const { a, b, send, messages, run_id } = observed;
   const turn = await p.call({ action: "turn", request_id });
@@ -1445,8 +1673,13 @@ test("请求活动 · 接力会话已向用户发送通知，执行中和进程�
   assert.deepEqual([runs[1].run_id, runs[1].status], [run_id, "unknown"]);
   assert.deepEqual([live, restored].map(x => [x.state, x.attempts.length, x.attempts[0]?.run?.status]),
     [["recording", 2, "running"], ["partial", 2, "unknown"]]);
+  assert.equal(restored.tool_activity.state,"partial");
   for (const report of [live, restored]) {
     const [question, greeting] = report.attempts;
+    const peerRun = report.tool_activity.runs.find((r: {run_id:string})=>r.run_id === run_id);
+    assert.equal(peerRun.output,null);
+    assert.equal(peerRun.finished,false);
+    assert.ok(peerRun.actions.some((a: {attempt_id?:string})=>a.attempt_id === greeting.id));
     assert.deepEqual([question.from, question.to, question.message_id, question.received, question.relay],
       [a.session_id, b.session_id, messages[0].id, true, "scheduled"]);
     assert.deepEqual([question.run.session_id, question.run.run_id], [b.session_id, run_id]);
@@ -1460,7 +1693,7 @@ test("请求活动 · 在途请求正常关闭时完成剩余接力，重启后�
   const p = setup(t);
   const gate = join(p.directory, "resume");
   const peer = { ...instances.peer, args: [instances.peer.args[0], "pause-after-greeting", gate] };
-  const options = { ...autonomous, owner: "me", instances: { peer }, peerTurns: 2 };
+  const options = { ...autonomous, owner: "me", instances: { peer }, peerExecution:"all", peerTurns: 2 };
   await p.open(options);
   const request_id = "drain-after-notice";
   const { a, b, send, messages, run_id } = await pauseAfterGreeting(p, request_id);
@@ -1492,4 +1725,34 @@ test("请求活动 · 在途请求正常关闭时完成剩余接力，重启后�
   await p.close();
   assert.deepEqual(p.rows("runtime", "SELECT status FROM runs").map(r => r.status), ["completed", "completed", "completed"]);
   assert.equal(p.rows("messages", "SELECT id FROM messages").length, 5);
+});
+
+test("受管 ACP 不得用静态绑定绕过隔离，未核实正上限不得保存", async t => {
+  const p = setup(t);
+  const binding = "a".repeat(64);
+  await assert.rejects(p.open({relayManagement:{binding,manage(){}}}),/acp_isolation_required/);
+  let set!: Parameters<import("./relay-policy.ts").RelayManagement["manage"]>[0];
+  await p.open({relayManagement:{binding,checkBinding:()=>true,manage(fn){set=fn;}}});
+  const {version} = (await p.call({action:"contacts"})).policy;
+  const edit = {expected:{version,peer_turns:0},peer_turns:1};
+  assert.throws(()=>set(edit),/acp_isolation_required/);
+  assert.equal((await p.call({action:"contacts"})).policy.peer_turns,0);
+  set(edit,true);
+  assert.equal((await p.call({action:"contacts"})).policy.peer_turns,1);
+});
+
+test("受管连接期间临时替换启动程序，恢复文件也不能让新连接继承旧确认", async t => {
+  const p = setup(t);
+  let set!: Parameters<import("./relay-policy.ts").RelayManagement["manage"]>[0];
+  let trusted = true;
+  await p.open({relayManagement:{binding:"b".repeat(64),checkBinding:()=>trusted,manage(fn){set=fn;}}});
+  const {session_id} = await p.call({action:"create",title:"A",instance_id:"std",request_id:"A"});
+  const budget = async () => (await p.call({action:"contacts"})).policy;
+  const {version} = await budget();
+  set({expected:{version,peer_turns:0},peer_turns:1},true);
+  trusted = false;
+  const status = await p.call({action:"start",session_id}).catch(() => null);
+  trusted = true;
+  assert.deepEqual([!!status?.connected,(await budget()).peer_turns],[false,0]);
+  assert.equal((await p.call({action:"start",session_id})).connected,true);
 });

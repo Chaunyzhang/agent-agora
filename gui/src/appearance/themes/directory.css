@@ -1,0 +1,142 @@
+/*
+ * 内容区的欢迎页与通讯录列表。
+ * 原先的 #welcome、#browse、#people 改用同名语义类。须在 base.css 之后载入。
+ */
+
+/* 内容区各面板的标题栏 */
+main .panel > header {
+  padding-inline: var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* ---------- 欢迎页 ---------- */
+
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-bottom: 6%;
+}
+
+.art {
+  width: 206px;
+  height: 136px;
+  color: var(--accent);
+}
+
+.welcome h2 {
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.browse {
+  padding: 4px 8px;
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.browse svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------- 通讯录 ---------- */
+
+.filters {
+  gap: 12px;
+  padding: 20px var(--gutter) 12px;
+}
+
+.filters .search {
+  flex: 1;
+}
+
+.filter {
+  gap: 6px;
+  color: var(--muted);
+}
+
+.filter select {
+  height: 36px;
+  color: var(--ink);
+}
+
+.people {
+  padding-inline: calc(var(--gutter) - 10px);
+}
+
+.person {
+  gap: 8px;
+  min-height: var(--row);
+  padding-inline: 4px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.person:hover {
+  background: var(--pale);
+}
+
+.star {
+  color: var(--star-idle);
+}
+
+.star:hover,
+.star[aria-pressed='true'] {
+  color: var(--gold);
+}
+
+.star[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
+.open {
+  flex: 1;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--row);
+}
+
+.open .status {
+  width: clamp(96px, 14vw, 180px);
+}
+
+/* 加入通信、控制等描边小按钮 */
+.power {
+  min-width: 62px;
+  height: 30px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  background: var(--paper);
+}
+
+.power:hover {
+  background: var(--active);
+}
+
+@media (max-width: 680px) {
+  main .panel > header {
+    gap: 6px;
+    min-height: min(58px, var(--header));
+  }
+
+  .filter svg {
+    display: none;
+  }
+
+  .person {
+    gap: 4px;
+  }
+
+  .power {
+    min-width: 46px;
+  }
+}

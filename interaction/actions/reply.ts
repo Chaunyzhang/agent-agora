@@ -3,7 +3,7 @@ import { defineAction } from "../catalog.ts";
 
 export const reply = defineAction({
   id: "reply", name: "回复", category: "表达",
-  description: "Reply to a received message by its ID. The sender is the only possible destination. Stored only confirms storage.",
+  description: "Reply by message ID to its sender only. Stored confirms storage only. Replies are asynchronous. Sleeping does not fetch them. An authorized reply may arrive in this turn if supported, or in a later turn.",
   output: receipt,
   input: outgoing.omit({ to: true }).required({ reply_to: true }),
   async prepare({ app, session_id }, packet) {

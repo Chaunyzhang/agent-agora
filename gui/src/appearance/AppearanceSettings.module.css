@@ -1,0 +1,109 @@
+/*
+ * 外观设置。可以放进弹出层、弹窗或设置页，宽度跟随容器，窄时标签与控件自动换行。
+ * 子规则都带 .settings 前缀，放进弹窗后不受外层针对 label、small、select 的规则影响。
+ */
+.settings {
+  display: grid;
+  gap: 14px;
+  min-width: min(280px, 100%);
+  color: var(--ink);
+  font-size: 13px;
+  user-select: none;
+}
+
+.settings .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+
+.settings .label {
+  display: block;
+  flex: none;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.settings .hint {
+  display: block;
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+/* 主题与布局：一组互斥的按钮，当前项用 aria-pressed 标出。 */
+.settings .segments {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--round);
+  background: var(--pale);
+}
+
+.settings .segment {
+  min-width: 64px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.settings .segment:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.settings .segment[aria-pressed='true'] {
+  color: var(--accent);
+  font-weight: 500;
+  background: var(--paper);
+  box-shadow: var(--shadow-chip);
+}
+
+.settings .segment:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* 效果与性能：原生下拉框，键盘和读屏行为交给浏览器。 */
+.settings .select {
+  flex: 0 1 auto;
+  min-width: 156px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  color: var(--ink);
+  background: var(--paper);
+  cursor: pointer;
+}
+
+.settings .select:hover {
+  border-color: var(--soft);
+}
+
+.settings .select:focus-visible {
+  border-color: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* 说明装饰区域实际采用的效果。 */
+.settings .status {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--round);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--pale);
+  user-select: text;
+}

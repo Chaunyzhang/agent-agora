@@ -1,0 +1,142 @@
+/*
+ * 浮层外观：弹窗、弹出层、菜单和顶部提示。
+ * 浮层用比页面略高一层的底色，深色主题下靠边线和投影与页面分开。
+ */
+
+/* 外框。用 :where 保持零优先级，功能模块自己的类可以直接覆盖尺寸与内边距。 */
+:where(dialog, [popover], [role='dialog'], [role='alertdialog']) {
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--round-dialog);
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--shadow-dialog);
+}
+
+dialog {
+  width: min(380px, 90vw);
+}
+
+dialog::backdrop {
+  background: var(--backdrop);
+}
+
+/* ---------- 弹窗内的表单 ---------- */
+
+dialog form,
+dialog label {
+  display: grid;
+  gap: 18px;
+}
+
+dialog label {
+  gap: 6px;
+  font-size: 13px;
+}
+
+dialog input,
+dialog select {
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  background: var(--paper);
+}
+
+dialog textarea {
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  background: var(--paper);
+  resize: vertical;
+}
+
+dialog input:is([type='checkbox'], [type='radio']) {
+  height: auto;
+  padding: 0;
+  border: 0;
+}
+
+dialog :is(input, select, textarea):disabled {
+  color: var(--muted);
+  background: var(--pale);
+}
+
+dialog footer {
+  display: flex;
+  justify-content: end;
+  gap: 10px;
+}
+
+dialog footer button {
+  padding: 0 14px;
+}
+
+/* ---------- 菜单 ---------- */
+
+:where([role='menu']) {
+  min-width: 168px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--round-panel);
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--shadow-float);
+}
+
+:where([role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox']) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+}
+
+:where([role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox']):is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+
+:where([role='menuitemradio'], [role='menuitemcheckbox'])[aria-checked='true'] {
+  color: var(--accent);
+  background: var(--active);
+}
+
+:where([role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'])[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+:where([role='menu']) :where([role='separator']) {
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--line);
+}
+
+/* ---------- 顶部提示 ---------- */
+
+/* 错误提示始终用醒目的错误色，换主题不减弱。点击关闭。 */
+.notice {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  z-index: 1;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  color: var(--danger);
+  font-size: 13px;
+  background: var(--raised);
+  box-shadow: var(--shadow-float);
+  transform: translateX(-50%);
+}
+
+.notice::after {
+  content: '×';
+  margin-left: 8px;
+  color: var(--muted);
+}

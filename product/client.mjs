@@ -5,16 +5,27 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
+import { productRevision } from "./revision.mjs";
+
+/** @param {import("node:http").IncomingMessage} res */
+function verify(res) {
+  if (res.headers["hubdek-revision"] === productRevision && res.statusCode !== 409) return;
+  res.destroy();
+  throw new Error("runtime_mismatch");
+}
+
 /** @param {string} directory */
 export function productClient(directory) {
   const socketPath = join(directory, "product.sock");
   return {
     /** @param {object} command */
     async call(command) {
-      const req = request({ socketPath, method: "POST", agent: false });
+      // The query keeps a write from matching an unversioned host’s exact POST / route.
+      const req = request({ socketPath, method: "POST", path: "/?revision=" + productRevision, agent: false });
       const response = once(req, "response");
       req.end(JSON.stringify(command));
       const [res] = await response;
+      verify(res);
       const chunks = [];
       for await (const chunk of res) chunks.push(chunk);
       const data = JSON.parse(Buffer.concat(chunks).toString());
@@ -26,11 +37,13 @@ export function productClient(directory) {
       const query = new URLSearchParams();
       if (after) query.set("after", after);
       if (view !== undefined) query.set("view", view);
-      const path = query.size ? "/events?" + query : "/events";
+      query.set("revision", productRevision);
+      const path = "/events?" + query;
       const req = request({ socketPath, path, agent: false, signal });
       const response = once(req, "response");
       req.end();
       const [res] = await response;
+      verify(res);
       // Keep the error handler installed when AbortSignal closes the request after headers.
       req.on("error", () => res.destroy());
       // Destroying the HTTP response can skip "end" and leave an idle next() waiting.

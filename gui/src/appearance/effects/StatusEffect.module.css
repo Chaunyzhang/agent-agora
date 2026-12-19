@@ -1,0 +1,109 @@
+/*
+ * 对话标题旁的执行状态装饰。CSS 光点、Canvas 2D 波形、WebGL 光球共用这一块区域。
+ * 尺寸来自布局变量，颜色来自主题变量。整块不接收指针，也不参与文本选择。
+ */
+.root {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--effect-width, 44px);
+  height: var(--effect-height, 20px);
+  contain: strict;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* 是否占位只看传入的 active，不等宿主回报，区域一出现就有确定尺寸可量。 */
+.root[data-active='false'] {
+  display: none;
+}
+
+.dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.9;
+}
+
+.dot:nth-child(2) {
+  background: color-mix(in srgb, var(--accent) 50%, var(--green));
+}
+
+.dot:nth-child(3) {
+  background: var(--green);
+}
+
+/* 静态圆点：装载中、回退、节能或系统要求减少动态效果时显示，略淡，不带动画。 */
+.root[data-actual='static'] .dot {
+  opacity: 0.7;
+}
+
+/* 纯 CSS 光点：与静态圆点是同一组元素，三点依次跃起并发亮。 */
+.root[data-actual='css'] .dot {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.root[data-actual='css'] .dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.root[data-actual='css'] .dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes pulse {
+  0%,
+  70%,
+  100% {
+    transform: translateY(0) scale(0.72);
+    opacity: 0.4;
+  }
+
+  35% {
+    transform: translateY(-3px) scale(1.18);
+    opacity: 1;
+  }
+}
+
+/* 画布只在确实由它绘制时显示。装载中、回退和上下文丢失时都退回圆点。 */
+.surface {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+
+.surface canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.root[data-actual='canvas'] .surface,
+.root[data-actual='webgl'] .surface {
+  display: block;
+}
+
+.root[data-actual='canvas'] .dots,
+.root[data-actual='webgl'] .dots {
+  display: none;
+}
+
+/* 宿主已按节能和系统动效偏好回报静态。这里再兜一层，样式先于脚本生效。 */
+:global(body[data-performance='eco']) .root .dot {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root .dot {
+    animation: none !important;
+  }
+}

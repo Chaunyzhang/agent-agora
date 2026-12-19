@@ -1,0 +1,28 @@
+{
+  // 只检查渲染页面源码。主进程和预加载仍是原生 JS，tests/ 由 Node 直接运行。
+  // 不加载 Node 类型：页面在沙箱中运行，用到 process、Buffer 等应当在类型检查时报错。
+  "compilerOptions": {
+    "target": "ESNext",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    "noEmit": true,
+    "skipLibCheck": true,
+
+    "strict": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noUncheckedSideEffectImports": true,
+
+    // 与 Node 原生运行 TS 的限制保持一致，被 tests/ 导入的源码才能不经构建直接执行：
+    // 相对导入写明 .ts/.tsx 后缀，类型导入用 import type，只用可擦除的语法。
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "erasableSyntaxOnly": true
+  },
+  "include": ["src"]
+}

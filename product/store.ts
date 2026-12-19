@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 
 export function key(kind: string, ...values: string[]) {
   return kind + ":" + createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -8,14 +9,38 @@ export function key(kind: string, ...values: string[]) {
 export type Letter = {
   id: string; seq: number; from: string; to: string; content: string; reply_to: string | null; created_at: string;
 };
+const intent = z.strictObject({
+  queue: z.boolean(), wake: z.boolean(), read_workspace: z.boolean(), delivery_only: z.boolean(),
+});
+export type SendIntent = z.infer<typeof intent>;
+const admission = intent.extend({ storage_only: z.boolean().optional() });
 export type Turn = {
   request_id: string; peer: string; fingerprint: string; message_id: string; run_id: string;
   status: "sending" | "stored" | "queued" | "running" | "reply_pending" | "replied" | "failed" | "unknown" | "unconfirmed"
     | "stored_only" | "completed";
   publisher: "host" | "agent"; notice: string | null;
   seq: number | null; created_at: string | null; reply_id: string | null; error: string | null;
-  pending: string | null; large_body?: string | null;
+  pending: string | null; large_body?: string | null; intent?: string | null;
 };
+
+// The body stays in the gateway. Never infer permissions from a missing or
+// mismatched record, including turns written before options were recorded.
+function bindIntent(id: string, fingerprint: string, publisher: string, options: z.infer<typeof admission>) {
+  return JSON.stringify([options, key("send-intent", id, fingerprint, publisher, JSON.stringify(options))]);
+}
+
+export function originalAdmission(t: Turn) {
+  if (t.intent) try {
+    const record = admission.parse(JSON.parse(t.intent)[0]);
+    if (bindIntent(t.message_id, t.fingerprint, t.publisher, record) !== t.intent) return null;
+    const { storage_only, ...options } = record;
+    // A past autonomous submission could have fallen back to storage. Only
+    // an explicit admission can allow a retry to execute in that case.
+    if (t.publisher === "agent" && !options.delivery_only && storage_only === undefined) return null;
+    return { options, storageOnly: options.delivery_only || storage_only === true };
+  } catch { /* Unavailable options cannot authorize a retry. */ }
+  return null;
+}
 export type Page = { limit: number; cursor?: string };
 type Ref = { seq: number; id: string; peer: string; mine: number };
 export type WorkspaceRoot = { location: string; root: string; identity: string };
@@ -24,12 +49,41 @@ export type Creation = {
   selection: string | null; workspace_id: string; private_identity: string | null; confirmed: number;
 };
 
+// Create this table only on the first confirmed change. Older readers reject
+// stores with this table instead of starting without the restrictions.
+const restrictionSchema = `CREATE TABLE peer_restrictions (
+  sender TEXT NOT NULL, recipient TEXT NOT NULL, restricted INTEGER NOT NULL CHECK(restricted IN (0,1)),
+  revision TEXT NOT NULL, PRIMARY KEY(sender,recipient), CHECK(sender<>recipient)
+) STRICT`;
+
+// A desktop setting is either a direction (identified by its digest), or
+// the single bound limit. The checksum also detects a valid-looking bit flip.
+const relaySchema = `CREATE TABLE relay_policy (
+  id TEXT PRIMARY KEY, value INTEGER NOT NULL, binding TEXT NOT NULL, revision TEXT NOT NULL, checksum TEXT NOT NULL,
+  CHECK ((id='peer_turns' AND value BETWEEN 0 AND 32 AND length(binding)=64) OR
+         (id<>'peer_turns' AND value IN (0,1) AND binding=''))
+) STRICT`;
+type RelaySetting = { id: string; value: number; binding: string; revision: string };
+function checksum(owner: string, row: RelaySetting) {
+  return key("relay-policy", owner, row.id, String(row.value), row.binding, row.revision);
+}
+function checkedSetting(owner: string, record: Record<string, unknown>) {
+  const row = record as RelaySetting;
+  const { id, value, binding } = row;
+  if (!Number.isSafeInteger(value) || value < 0 || checksum(owner, row) !== record.checksum ||
+      (id === "peer_turns" ? value > 32 || !/^[a-f0-9]{64}$/.test(binding) :
+        value > 1 || binding !== "" || !/^execution:[a-f0-9]{64}$/.test(id))) throw new Error("invalid_relay_policy");
+  return row;
+}
+
 // Ordinary bodies stay in the gateway. Only an oversized answer needs a local
 // body bound to the owner's exact original message and verified reply.
 export class ProductStore {
   readonly #db: DatabaseSync;
   readonly owner: string;
   #newRoots?: Map<string, WorkspaceRoot>;
+  #restrictions = false;
+  #relay = false;
 
   constructor(file: string, address?: string, mode: "ready" | "startup" = "ready") {
     // An absent product file is evidence for standalone migration. Even an
@@ -53,7 +107,16 @@ export class ProductStore {
         throw new Error("startup_conflict");
       }
       if (db.prepare(`SELECT 1 FROM sqlite_schema WHERE type='table'
-        AND name NOT IN ('owner','stars','letters','turns','workspace_roots','session_creations')`).get()) throw new Error("wrong_database");
+        AND name NOT IN ('owner','stars','letters','turns','workspace_roots','session_creations','peer_restrictions','relay_policy')`).get()) throw new Error("wrong_database");
+      const table = db.prepare("SELECT sql FROM sqlite_schema WHERE name='peer_restrictions'").get();
+      if (table && table.sql !== restrictionSchema) throw new Error("unsupported_schema");
+      this.#restrictions = !!table;
+      const relay = db.prepare("SELECT sql FROM sqlite_schema WHERE name='relay_policy'").get();
+      if (relay && (relay.sql !== relaySchema ||
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='relay_policy'").get())) {
+        throw new Error("unsupported_schema");
+      }
+      this.#relay = !!relay;
       db.exec(`
         CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), address TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS stars (peer TEXT PRIMARY KEY) STRICT;
@@ -74,14 +137,16 @@ export class ProductStore {
           request_id TEXT PRIMARY KEY, peer TEXT NOT NULL, fingerprint TEXT NOT NULL,
           message_id TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL,
           seq INTEGER, created_at TEXT, reply_id TEXT, error TEXT, pending TEXT,
-          large_body TEXT, publisher TEXT NOT NULL, notice TEXT
+          large_body TEXT, publisher TEXT NOT NULL, notice TEXT, intent TEXT
         ) STRICT;
+        CREATE INDEX IF NOT EXISTS pending_by_peer ON turns(peer) WHERE status IN ('unconfirmed','reply_pending');
       `);
       const columns = db.prepare("SELECT name FROM pragma_table_info('turns')").all().map(c => c.name);
-      if (!["large_body", "publisher", "notice"].every(c => columns.includes(c))) throw new Error("unsupported_schema");
+      if (!["large_body", "publisher", "notice", "intent"].every(c => columns.includes(c))) throw new Error("unsupported_schema");
       db.prepare("INSERT OR IGNORE INTO owner VALUES (1,?)").run(address ?? "user:" + randomUUID());
       const owner = db.prepare("SELECT address FROM owner").get()!.address as string;
       if (address !== undefined && address !== owner) throw new Error("owner_mismatch");
+      if (this.#relay) for (const row of db.prepare("SELECT * FROM relay_policy").iterate()) checkedSetting(owner, row);
       if (commit) db.exec("COMMIT");
       return owner;
     } catch (error) { db.close(); throw error; }
@@ -130,6 +195,49 @@ export class ProductStore {
   }
   star(id: string, on: boolean) {
     this.#db.prepare(on ? "INSERT OR IGNORE INTO stars VALUES (?)" : "DELETE FROM stars WHERE peer=?").run(id);
+  }
+
+  restriction(from: string, to: string) {
+    if (!this.#restrictions) return;
+    const row = this.#db.prepare("SELECT restricted,revision FROM peer_restrictions WHERE sender=? AND recipient=?")
+      .get(from,to);
+    if (!row) return;
+    if ((row.restricted !== 0 && row.restricted !== 1) || typeof row.revision !== "string") {
+      throw new Error("invalid_restriction");
+    }
+    return { restricted: row.restricted === 1, revision: row.revision };
+  }
+
+  // Retain a new revision on removal too. A stale window must not revive an old choice.
+  setRestriction(from: string, to: string, restricted: boolean) {
+    this.#db.exec("BEGIN");
+    try {
+      if (!this.#restrictions) this.#db.exec(restrictionSchema);
+      this.#db.prepare(`INSERT INTO peer_restrictions VALUES (?,?,?,?) ON CONFLICT(sender,recipient)
+        DO UPDATE SET restricted=excluded.restricted, revision=excluded.revision`)
+        .run(from,to,Number(restricted),randomUUID());
+      this.#db.exec("COMMIT");
+      this.#restrictions = true;
+    } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
+  }
+
+  relaySetting(id: string) {
+    if (!this.#relay) return;
+    const row = this.#db.prepare("SELECT * FROM relay_policy WHERE id=?").get(id);
+    return row && checkedSetting(this.owner, row);
+  }
+
+  setRelaySetting(id: string, value: number, binding = "") {
+    const revision = randomUUID();
+    this.#db.exec("BEGIN");
+    try {
+      if (!this.#relay) this.#db.exec(relaySchema);
+      this.#db.prepare(`INSERT INTO relay_policy VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        value=excluded.value, binding=excluded.binding, revision=excluded.revision, checksum=excluded.checksum`)
+        .run(id, value, binding, revision, checksum(this.owner, { id, value, binding, revision }));
+      this.#db.exec("COMMIT");
+      this.#relay = true;
+    } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
   }
 
   index(letter: Letter) {
@@ -181,11 +289,35 @@ export class ProductStore {
     return { rows, next_cursor: more ? through + "." + rows.at(-1)!.seq : null };
   }
 
-  begin(request: string, peer: string, content: string, publisher: Turn["publisher"] = "host", notice: string | null = null) {
+  begin(request: string, peer: string, content: string, publisher: Turn["publisher"] = "host",
+    notice: string | null = null, options?: SendIntent, storageOnly = false) {
     const id = key("user-message", this.owner, request);
-    this.#db.prepare(`INSERT INTO turns(request_id,peer,fingerprint,message_id,run_id,status,publisher,notice)
-      VALUES (?,?,?,?,?,'sending',?,?)`).run(request, peer, key("input", peer, content), id, key("turn", peer, id), publisher, notice);
+    const fingerprint = key("input", peer, content);
+    this.#db.prepare(`INSERT INTO turns(request_id,peer,fingerprint,message_id,run_id,status,publisher,notice,intent)
+      VALUES (?,?,?,?,?,'sending',?,?,?)`).run(request, peer, fingerprint, id, key("turn", peer, id), publisher, notice,
+        options ? bindIntent(id, fingerprint, publisher, { ...intent.parse(options),
+          storage_only: storageOnly || options.delivery_only }) : null);
     return this.turn(request)!;
+  }
+  // Persist a narrower retry before the next network write, including a second lost receipt.
+  restrictToStorage(turn: Turn, options: SendIntent, notice: string) {
+    const bound = bindIntent(turn.message_id,turn.fingerprint,turn.publisher,{...options,storage_only:true});
+    const result = this.#db.prepare(`UPDATE turns SET intent=?,notice=? WHERE request_id=?
+      AND status='unconfirmed' AND intent=?`).run(bound,notice,turn.request_id,turn.intent ?? null);
+    if (!result.changes) throw new Error("recovery_conflict");
+    return this.turn(turn.request_id)!;
+  }
+  pending(peer: string, { limit, cursor }: Page) {
+    // A visible request is the boundary. Never expose global row numbers or
+    // counts, and keep the cursor valid when the previous page is resolved.
+    const before = cursor === undefined ? Number.MAX_SAFE_INTEGER :
+      this.#db.prepare("SELECT rowid FROM turns WHERE peer=? AND message_id=?").get(peer, cursor)?.rowid;
+    if (before === undefined) throw new Error("invalid_cursor");
+    const rows = this.#db.prepare(`SELECT * FROM turns WHERE peer=? AND rowid<?
+      AND status IN ('unconfirmed','reply_pending') ORDER BY rowid DESC LIMIT ?`).all(peer, before, limit + 1) as Turn[];
+    const more = rows.length > limit;
+    if (more) rows.pop();
+    return { rows, next_cursor: more ? rows.at(-1)!.message_id : null };
   }
   turn(request: string) {
     return this.#db.prepare("SELECT * FROM turns WHERE request_id=?").get(request) as Turn | undefined;

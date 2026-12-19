@@ -7,7 +7,16 @@ import { z } from "zod";
 import { launchHost } from "../application/daemon-fixture.ts";
 import { SendError } from "../agent/packet.ts";
 import { defineAction, type CommunicationAPI } from "./catalog.ts";
-import { createInteraction } from "./invoke.ts";
+import { createInteraction, directActions, type ActionEvent, type InvocationEvent } from "./invoke.ts";
+
+test("发送和回复的工具定义说明异步回执与休眠的界限",()=>{
+  for (const id of ["send","reply"]) {
+    const description=directActions.find(action=>action.id===id)!.description;
+    assert.match(description,/stor/i);
+    assert.match(description,/sleep/i);
+    assert.match(description,/turn/i);
+  }
+});
 
 function unexpected(): never { throw new Error("unexpected_call"); }
 const unused: CommunicationAPI = { discover: unexpected, read: unexpected, send: unexpected };
@@ -237,4 +246,126 @@ test("同向并发按各自调用回传已校验的消息编号，不传正文�
   await assert.rejects(send("wrong","4"), /invalid_result/);
   await assert.rejects(send("blocked","5","D"), /action_denied/);
   assert.deepEqual(received.slice(2), [[2,{status:"unconfirmed"}],[3,{status:"unconfirmed"}]]);
+});
+
+test("登记动作在首次检查前记录开始，拒绝与失败保留阶段和公开错误，未登记名称不入记录", async () => {
+  const events: InvocationEvent[] = [], diagnostics: ActionEvent[] = [];
+  const order: string[] = [], sent: string[] = [];
+  const pending = Promise.withResolvers<boolean>();
+  const entered = Promise.withResolvers<void>();
+  const failure = new SendError("unconfirmed", "private-id");
+  const service = createInteraction({ ...unused,
+    read(_, id) {
+      order.push("read");
+      if (id === "private-id") throw new Error("message_unavailable");
+      return { id, from: "B", to: "A", content: "private" };
+    },
+    send(from, packet) {
+      sent.push(packet.content);
+      if (packet.content === "fail") throw failure;
+      return { status: "stored", from, to: "wrong", id: "private-id", request_id: "private-id" };
+    },
+  }, {
+    onInvocation(event) { events.push(event); order.push(event.stage); },
+    observe(event) { diagnostics.push(event); },
+    authorize(request) {
+      if (request.action === "reply") { entered.resolve(); return pending.promise; }
+      return request.target === "B";
+    },
+  });
+  const a = service.bind("A", () => { order.push("active"); });
+  await assert.rejects(a.invoke("private-name"), /unknown_action/);
+  await assert.rejects(a.invoke("send"), /action_disabled/);
+  service.configure(grants());
+  await assert.rejects(a.invoke("send", { to: "private", content: "" }), /invalid_request/);
+  await assert.rejects(a.invoke("reply", { reply_to: "private-id", content: "private" }), /message_unavailable/);
+  await assert.rejects(a.invoke("send", { to: "C", content: "private" }), /action_denied/);
+  const revoked = a.invoke("reply", { reply_to: "m", content: "private" });
+  await entered.promise;
+  service.configure({ sessions: [] });
+  pending.resolve(true);
+  await assert.rejects(revoked, /action_disabled/);
+  service.configure(grants());
+  await assert.rejects(a.invoke("send", { to: "B", content: "fail" }), error => error === failure);
+  await assert.rejects(a.invoke("send", { to: "B", content: "bad" }), /invalid_result/);
+  assert.deepEqual(sent, ["fail", "bad"]);
+  assert.deepEqual(order.slice(0, 10), ["start", "active", "check", "start", "active", "prepare",
+    "start", "active", "read", "prepare"]);
+  const expected = [
+    ["send", "check", "rejected", "action_disabled"],
+    ["send", "prepare", "rejected", "invalid_request"],
+    ["reply", "prepare", "rejected", "message_unavailable"],
+    ["send", "authorize", "rejected", "action_denied", "C"],
+    ["reply", "recheck", "rejected", "action_disabled", "B"],
+    ["send", "execute", "failed", "unconfirmed", "B"],
+    ["send", "result", "failed", "invalid_result", "B"],
+  ];
+  assert.equal(events.length, expected.length * 2);
+  assert.equal(new Set(events.map(event => event.invocation_id)).size, expected.length);
+  for (const [i, [action, stage, status, error, target]] of expected.entries()) {
+    const invocation_id = events[i * 2].invocation_id;
+    const common = { invocation_id, session_id: "A", action };
+    assert.deepEqual(events[i * 2], { ...common, stage: "start", status: "started" });
+    assert.deepEqual(events[i * 2 + 1], { ...common, stage, status, error, ...(target && { target }) });
+  }
+  assert.deepEqual(diagnostics.map(e => [e.status, e.error]), expected.map(e => e.slice(2, 4)));
+  assert.deepEqual(diagnostics.map(e => e.requestId),events.filter(e=>e.status==="started").map(e=>e.invocation_id));
+  assert.ok(!JSON.stringify(diagnostics).includes("private"));
+});
+
+test("同一会话并发回复按调用编号关联授权和投递，观察者抛错、拒绝或挂起不改变成功", { timeout: 3000 }, async () => {
+  const events: InvocationEvent[] = [], requests: { invocation_id?: string }[] = [];
+  const deliveries: unknown[] = [];
+  const first = Promise.withResolvers<void>();
+  const a = createInteraction({ ...unused,
+    async read(_, id) {
+      if (id === "one") await first.promise;
+      return { id, from: "B", to: "A", content: "private" };
+    },
+    send(from, packet) {
+      return { status: "stored", from, to: packet.to, id: "m-" + packet.reply_to, request_id: "private" };
+    },
+  }, { defaults: ["reply"],
+    onInvocation(event) {
+      events.push(event);
+      if (events.length === 1) throw new Error("observer");
+      if (events.length === 2) return Promise.reject(new Error("observer"));
+      return new Promise<void>(() => {});
+    },
+    authorize(request) { requests.push(request); return true; },
+    onDelivery(request, receipt) { deliveries.push([requests.indexOf(request), receipt]); },
+  }).bind("A");
+  const slow = a.invoke("reply", { reply_to: "one", content: "private" });
+  const fast = a.invoke("reply", { reply_to: "two", content: "private" });
+  const ids = events.map(e => e.invocation_id);
+  assert.equal((await fast).id, "m-two");
+  first.resolve();
+  assert.equal((await slow).id, "m-one");
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+  for (const id of ids) assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(requests.map(r => r.invocation_id), [ids[1], ids[0]]);
+  assert.deepEqual(deliveries, [[0, { status: "stored", id: "m-two" }], [1, { status: "stored", id: "m-one" }]]);
+  assert.deepEqual(events.slice(2), [ids[1], ids[0]].map(invocation_id => ({
+    invocation_id, session_id: "A", action: "reply", stage: "result", status: "completed", target: "B",
+  })));
+});
+
+test("扩展动作的非公开错误只原样交给调用者，诊断可单独开启", async () => {
+  const events: InvocationEvent[] = [], diagnostics: ActionEvent[] = [];
+  const failure = new Error("private_token");
+  const extra = defineAction({ id: "extra", name: "测试", category: "测试", input: z.strictObject({}),
+    prepare() { return { execute() { throw failure; } }; },
+  });
+  for (const enabled of [false, true]) {
+    const a = createInteraction(unused, { actions: [extra], defaults: ["extra"],
+      onInvocation: enabled ? event => { events.push(event); } : undefined,
+      observe(event) { diagnostics.push(event); },
+    }).bind("A");
+    await assert.rejects(a.invoke("extra"), reason => reason === failure);
+  }
+  assert.deepEqual(diagnostics.map(e => e.error), ["unavailable", "unavailable"]);
+  assert.deepEqual(events.map(e => [e.action, e.stage, e.error]),
+    [["extra", "start", undefined], ["extra", "execute", "unavailable"]]);
+  assert.ok(!JSON.stringify([events, diagnostics]).includes("private"));
 });

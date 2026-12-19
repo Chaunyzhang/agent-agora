@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWindowState } from "./window-state.js";
+import { createWindowState } from "./src/app/window-state.ts";
 
 test("默认打开消息，快照只读，旧快照不随选择改变", () => {
   const state = createWindowState();

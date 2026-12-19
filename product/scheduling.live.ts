@@ -12,7 +12,7 @@ import { serveProduct } from "./server.ts";
 test("真实会话调度 · 混合并发、排队、打断和重开", { timeout: 600_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(),"hd-schedule-"));
   const options = {
-    directory, peerTurns: 6, acpIsolationVerified: true, runTimeoutMs: 120_000,
+    directory, peerExecution:"all", peerTurns: 6, acpIsolationVerified: true, runTimeoutMs: 120_000,
     instances: {
       claude: { adapter: "claude-sdk" as const },
       codex: { adapter: "acp" as const, agent: "codex", command: process.env.CODEX_ACP ?? "codex-acp",

@@ -45,7 +45,7 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
   };
   const { call, events } = productClient(directory);
   const config = {
-    PRODUCT_PEER_TURNS:"6", PRODUCT_ACP_ISOLATION_VERIFIED:"1", PRODUCT_WORKSPACES:JSON.stringify({codex:workspace}),
+    PRODUCT_PEER_EXECUTION: JSON.stringify("all"), PRODUCT_PEER_TURNS:"6", PRODUCT_ACP_ISOLATION_VERIFIED:"1", PRODUCT_WORKSPACES:JSON.stringify({codex:workspace}),
   };
   const { pid, stop, ready } = launch(directory, instances, config);
   t.after(async () => {
@@ -73,7 +73,7 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
   const observed = new Set<string>();
   type Run = { run_id: string; session_id: string; status: string };
   type Attempt = { id: string; parent_id: string | null; message_id: string; reply_to: string | null;
-    from: string; to: string; received: true | null; delivery: string; relay: string; run: Run };
+    from: string; to: string; received: true | null; delivery: string; relay: string; run: Run | null; input_run_id?:string };
   const checked: Array<{ request: { request_id: string; content: string }; turn: {message_id: string; reply_id: string};
     activity: { root_run: Run; attempts: Attempt[] } }> = [];
   const query = (request_id: string) => ({ action:"request_activity", view:"session", request_id });
@@ -148,7 +148,11 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
     for (const {request,activity} of checked) {
       const read = client.call(query(request.request_id));
       if (activity.root_run.session_id === host.id) {
-        assert.deepEqual(await read,{request_id:request.request_id,state:"closed",root_run:activity.root_run,attempts:[]});
+        // With no peers, the entire root (including its own tool activity) is visible.
+        // Hiding even one branch must suppress tool activity, including counts.
+        assert.deepEqual(await read, activity.attempts.length
+          ? {request_id:request.request_id,state:"closed",root_run:activity.root_run,attempts:[]}
+          : activity);
       } else await assert.rejects(read,/not_found/);
     }
   } finally { await restricted.stop(); }
@@ -160,7 +164,7 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
   runDb.close();
   const name = (id:unknown) => team.find(x=>x.id===id)?.title;
   const peers = letters.filter(l=>name(l.from)&&name(l.to));
-  const attributed = new Set<string>(), linked = new Set<string>();
+  const attributed = new Set<string>(), linked = new Set<string>(), appended = new Set<string>();
   function verify(run:Run, expected:unknown) {
     assert.equal(run.session_id,expected);
     assert.equal(run.status,"completed");
@@ -173,15 +177,30 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
     const answer = letters.find(m=>m.id===turn.reply_id)!;
     assert.deepEqual([answer.reply_to,answer.from,answer.to],[root.id,root.to,root.from]);
     verify(activity.root_run,root.to);
-    const children = new Map<string,Run>();
+    const children = new Map<string,{ run: Run; sentBy:Run; message:string }>();
     for (const a of activity.attempts) {
       const message = peers.find(m=>m.id===a.message_id)!;
-      const source = a.parent_id === null ? activity.root_run : children.get(a.parent_id)!;
-      assert.deepEqual([a.delivery,a.received,a.relay],["stored",true,"scheduled"]);
+      const parent = a.parent_id === null ? undefined : children.get(a.parent_id);
+      const source = a.parent_id === null ? activity.root_run : parent!.run;
+      assert.deepEqual([a.delivery,a.received],["stored",true]);
       assert.deepEqual([a.from,a.to,a.reply_to,source.session_id],[message.from,message.to,message.reply_to,message.from]);
-      verify(a.run,message.to);
+      assert.ok(!linked.has(a.message_id));
       linked.add(a.message_id);
-      children.set(a.id,a.run);
+      if (a.relay === "appended") {
+        assert.ok(parent);
+        assert.equal(a.run,null);
+        assert.equal(a.reply_to,parent.message);
+        assert.equal(a.to,parent.sentBy.session_id);
+        assert.equal(a.input_run_id,parent.sentBy.run_id);
+        assert.ok(attributed.has(parent.sentBy.run_id));
+        appended.add(a.message_id);
+        continue;
+      }
+      assert.equal(a.relay,"scheduled");
+      assert.equal(a.input_run_id,undefined);
+      assert.ok(a.run);
+      verify(a.run,message.to);
+      children.set(a.id,{run:a.run,sentBy:source,message:a.message_id});
     }
   }
   assert.equal(checked.length,5);
@@ -201,8 +220,8 @@ test("真实产品后台 · 两个同品牌候选，正反向独立找人与回�
   }
   assert.equal(observed.size,peers.length*2);
   assert.ok(recent.conversations.every((v:any)=>!peers.some(l=>l.id===v.last.id)));
-  assert.equal(runs.length,5 + peers.length);
-  t.diagnostic(JSON.stringify({ peerEvents:observed.size, switched:5, restart:true, duplicateRuns:0 }));
+  assert.equal(runs.length,5 + peers.length - appended.size);
+  t.diagnostic(JSON.stringify({ peerEvents:observed.size, appended:appended.size, switched:5, restart:true, duplicateRuns:0 }));
   t.diagnostic(JSON.stringify({ total:letters.length,
     runs:runs.map(r=>[name(r.session_id),r.status]), peers:peers.map(l=>[l.seq,name(l.from),name(l.to),String(l.id).slice(-10),l.reply_to && String(l.reply_to).slice(-10)]) }));
   const proof = (from:typeof host,to:typeof host,expected:string) => peers.some(q=>

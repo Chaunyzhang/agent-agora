@@ -29,7 +29,7 @@ function setup(t: TestContext, direct = false) {
       workspace_id:i ? "beta":"alpha", name:i ? "乙":"甲", path, profiles:["codex","claude"],
     }))),
     ...(direct ? { PRODUCT_WORKSPACES:JSON.stringify({claude:a}) } :
-      { PRODUCT_PEER_TURNS:"6", PRODUCT_ACP_ISOLATION_VERIFIED:"1" }),
+      { PRODUCT_PEER_EXECUTION: JSON.stringify("all"), PRODUCT_PEER_TURNS:"6", PRODUCT_ACP_ISOLATION_VERIFIED:"1" }),
   });
   const { call, events } = productClient(home);
   let shutdown: (() => Promise<void>) | undefined;

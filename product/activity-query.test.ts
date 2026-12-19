@@ -35,6 +35,19 @@ function trace() {
   return { t, first, second, source, query, reads, runs };
 }
 
+test("已追加只指向原执行，伪造执行编号或引用关系时不泄露也不承认追加",async()=>{
+  for (const valid of [true,false]) {
+    const { t,first,second,query,runs }=trace();
+    const report=await query([first,{ ...second,relay:"appended",run_id:valid?t.run_id:"other" }]);
+    const step=report.attempts[1];
+    assert.equal(step.run,null);
+    assert.equal(step.relay,valid?"appended":"unconfirmed");
+    assert.equal(step.input_run_id,valid?t.run_id:undefined);
+    assert.equal(report.state,valid?"closed":"partial");
+    assert.deepEqual(runs,[t.run_id,first.run_id]);
+  }
+});
+
 test("请求活动只按可见编号读取一次，释放占用不改写未知结果或泄露核验依据", async () => {
   const { t, first, second, query, reads, runs } = trace();
   const repeated = Array.from({ length:126 }, (_,i) => ({ ...first, id:"d"+i, received:null,

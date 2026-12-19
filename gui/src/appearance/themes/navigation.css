@@ -1,0 +1,176 @@
+/*
+ * 一级导航栏与侧栏列表的外观。
+ * 原先的 #recent、#conversations、#groups、#connection、#local-compact 改用同名语义类。
+ * 导航栏指挂载点下的那一个 nav，用 :where 限定，不影响页面里其他 nav。
+ */
+
+/* ---------- 一级导航 ---------- */
+
+:where(#root, #root > *) > nav {
+  gap: var(--nav-gap);
+  padding-block: 18px 14px;
+  background: var(--rail);
+}
+
+:where(#root, #root > *) > nav button {
+  flex-direction: column;
+  gap: 5px;
+  width: var(--nav-item-width);
+  height: var(--nav-item-height);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+:where(#root, #root > *) > nav svg {
+  width: 23px;
+  height: 23px;
+}
+
+:where(#root, #root > *) > nav button:hover {
+  background: var(--rail-hover);
+}
+
+:where(#root, #root > *) > nav button[aria-current]:not([aria-current='false']) {
+  color: var(--accent);
+  background: var(--rail-current);
+  box-shadow: var(--shadow-chip);
+}
+
+/* ---------- 侧栏 ---------- */
+
+:where(#root, #root > *) > aside {
+  border-right: 1px solid var(--line);
+}
+
+aside .panel > header {
+  justify-content: space-between;
+  padding-inline: 20px 16px;
+}
+
+aside .create {
+  color: var(--ink);
+  background: var(--pale);
+}
+
+aside .create:hover {
+  color: var(--accent);
+  background: var(--active);
+}
+
+aside .create svg {
+  width: 21px;
+  height: 21px;
+}
+
+aside .search {
+  margin: 0 16px 14px;
+}
+
+/* 最近对话 */
+.conversations {
+  padding: 0 8px;
+}
+
+.conversation {
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  height: calc(var(--row) + 8px);
+  margin: 1px 0;
+  padding: 0 12px;
+}
+
+.line {
+  gap: 8px;
+  width: 100%;
+}
+
+.line time {
+  flex: none;
+  margin-left: auto;
+}
+
+:is(.conversation, .person) strong {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview {
+  width: 100%;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: start;
+}
+
+/* 通讯录分组 */
+.groups button {
+  flex: none;
+  justify-content: start;
+  gap: 10px;
+  height: 44px;
+  margin: 2px 10px;
+  padding: 0 12px;
+}
+
+.groups button span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.conversation[aria-current]:not([aria-current='false']),
+.groups button[aria-current]:not([aria-current='false']) {
+  color: var(--accent);
+  background: var(--active);
+}
+
+/* 侧栏底部的连接状态 */
+.source {
+  gap: 6px;
+  padding: 12px 20px 16px;
+  color: var(--soft);
+  font-size: 12px;
+}
+
+.source.status,
+.connection {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 本机接入入口。窄窗时在侧栏底部多出一个，宽窗隐藏。 */
+.local-open {
+  flex: none;
+  margin: 6px 12px;
+  padding: 8px 6px;
+  color: var(--accent);
+  background: var(--pale);
+  white-space: normal;
+}
+
+.local-open:hover {
+  background: var(--active);
+}
+
+@media (min-width: 681px) {
+  .local-compact {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .groups button {
+    gap: 5px;
+    margin: 8px 2px;
+    padding-inline: 8px;
+  }
+
+  .groups button span,
+  .groups svg {
+    display: none;
+  }
+}

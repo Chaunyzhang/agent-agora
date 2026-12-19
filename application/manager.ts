@@ -24,6 +24,7 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
   const members = new Map<string, { token: string; member: Member; inbox?: Inbox }>();
   const failures = new Map<string, string>();
   const pending = new Map<string, Promise<unknown>>();
+  const subscriptions = new Map<string, Promise<ReturnType<typeof status>>>();
   const observers = new Set<(event: Event) => void>();
   let closing = false;
 
@@ -79,8 +80,18 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
     runtime.describe(runtime.session(id).instance_id);
     await runtime.start(id);
     failures.delete(id);
-    const entry = members.get(id);
-    if (!entry || entry.inbox?.connected) return;
+    if (!members.has(id)) return;
+    await listen(id);
+    if (!runtime.status(id).connected) {
+      await members.get(id)?.inbox?.close();
+      throw new Error("disconnected");
+    }
+  }
+
+  // The address can receive before an adapter has ever been connected.
+  async function listen(id: string) {
+    const entry = current(id);
+    if (entry.inbox?.connected) return;
     if (entry.inbox) await entry.inbox.done;
     const name = createHash("sha256").update(id).digest("hex");
     const inbox = await entry.member.listen({
@@ -97,10 +108,6 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       if (code !== "closed") failures.set(id, code);
       if (!pending.has(id)) changed(id, "inbox_closed");
     });
-    if (!runtime.status(id).connected) {
-      await inbox.close();
-      throw new Error("disconnected");
-    }
   }
 
   async function stop(id: string) {
@@ -212,6 +219,13 @@ export function manage(runtime: AgentRuntime, settings: Settings, chat: Chat, ur
       }, "settings");
     },
     start: (id: string) => change(id, () => start(id)),
+    ensureReceiving(id: string) {
+      const opening = subscriptions.get(id);
+      if (opening) return opening;
+      const work = change(id, () => listen(id)).finally(() => subscriptions.delete(id));
+      subscriptions.set(id, work);
+      return work;
+    },
     stop: (id: string) => change(id, () => stop(id)),
     discover: (id: string, offset?: number) => current(id).member.list(offset),
     send: (id: string, packet: Parameters<Member["send"]>[0]) => current(id).member.send(packet),

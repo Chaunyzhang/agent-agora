@@ -6,6 +6,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import { dataHome, prefix, setting } from "../naming.ts";
 import { reason } from "../application/manager.ts";
+import { productRevision } from "./revision.mjs";
 import { startProduct } from "./service.ts";
 
 // Only durable notifications get a resume cursor. A different server epoch
@@ -76,7 +77,7 @@ async function releaseStale(path: string) {
   throw new Error("socket_path_in_use");
 }
 
-export async function serveProduct(options: Parameters<typeof startProduct>[0]) {
+export async function serveProduct(options: Parameters<typeof startProduct>[0], enrollments?: Record<string, string>) {
   const path = join(options.directory, "product.sock");
   if (Buffer.byteLength(path) > 103) throw new Error("socket_path_too_long");
   // Different replay buffers keep private traffic out of personal streams and their cursors.
@@ -85,21 +86,26 @@ export async function serveProduct(options: Parameters<typeof startProduct>[0]) 
     if ("type" in event && event.type === "session_reset") return sessions.emit({ type: "reset" });
     if (!("type" in event) || event.type !== "peer_message") feed.emit(event);
     sessions.emit(event);
-  });
+  }, enrollments);
   const active = new Set<Promise<unknown>>();
   let stopping: Promise<void> | undefined;
   const server = createServer(async (req, res) => {
+    res.setHeader("hubdek-revision", productRevision);
     res.setHeader("cache-control", "no-store");
     res.setHeader("content-type", "application/json");
     try {
       if (stopping || req.headers.origin || !req.url?.startsWith("/")) throw new Error("forbidden");
       const url = new URL(req.url, "http://localhost");
+      if (url.searchParams.get("revision") !== productRevision || url.searchParams.getAll("revision").length !== 1) {
+        res.writeHead(409).end(JSON.stringify({ error: "runtime_mismatch" }));
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/events") {
         const view = url.searchParams.get("view");
         if (view !== null && view !== "session") throw new Error("invalid_request");
         return (view ? sessions : feed).watch(res, url.searchParams.get("after"));
       }
-      if (req.method !== "POST" || req.url !== "/") throw new Error("invalid_request");
+      if (req.method !== "POST" || req.url !== "/?revision=" + productRevision) throw new Error("invalid_request");
       const chunks: Buffer[] = [];
       let length = 0;
       for await (const chunk of req) {
@@ -129,7 +135,7 @@ export async function serveProduct(options: Parameters<typeof startProduct>[0]) 
     await Promise.allSettled(active);
     await product.close();
   }
-  return () => stopping ??= shutdown();
+  return Object.assign(() => stopping ??= shutdown(), { addWorkspace: product.addWorkspace });
 }
 
 if (import.meta.main) {
@@ -137,7 +143,7 @@ if (import.meta.main) {
   let invalidKey: string | undefined;
   try {
     const supported = new Set(["PRODUCT_ADDRESS", "PRODUCT_SESSIONS", "PRODUCT_REPLY_SESSIONS",
-      "PRODUCT_PUBLISHER", "PRODUCT_PEER_TURNS", "PRODUCT_ACP_ISOLATION_VERIFIED", "PRODUCT_WORKSPACES",
+      "PRODUCT_PUBLISHER", "PRODUCT_INTERACTION_RULES", "PRODUCT_PEER_TURNS", "PRODUCT_PEER_EXECUTION", "PRODUCT_ACP_ISOLATION_VERIFIED", "PRODUCT_WORKSPACES",
       "PRODUCT_WORKSPACE_CATALOG", ...[
         "HOME", "INSTANCES", "COMMUNICATION", "ACTIONS", "LOG_DIR", "RUN_TIMEOUT_MS", "ALLOW_CONTROL", "ALLOW_RECOVERY",
         // Other Hubdek entry points can share the environment. These grant nothing here.
@@ -156,9 +162,11 @@ if (import.meta.main) {
     const close = await serveProduct({
       directory: dataHome(), instances: JSON.parse(setting("INSTANCES") ?? "{}"),
       publisher: env.PRODUCT_PUBLISHER,
+      interactionRules: env.PRODUCT_INTERACTION_RULES === undefined ? undefined : JSON.parse(env.PRODUCT_INTERACTION_RULES),
       owner: env.PRODUCT_ADDRESS,
       sessions: env.PRODUCT_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_SESSIONS),
       replySessions: env.PRODUCT_REPLY_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_REPLY_SESSIONS),
+      peerExecution: env.PRODUCT_PEER_EXECUTION === undefined ? undefined : JSON.parse(env.PRODUCT_PEER_EXECUTION),
       peerTurns: env.PRODUCT_PEER_TURNS === undefined ? 0 : Number(env.PRODUCT_PEER_TURNS),
       acpIsolationVerified: env.PRODUCT_ACP_ISOLATION_VERIFIED === "1",
       workspaces: env.PRODUCT_WORKSPACES === undefined ? undefined : JSON.parse(env.PRODUCT_WORKSPACES),

@@ -1,0 +1,19 @@
+/*
+ * 设置弹出层的尺寸。位置、底色和内边距由外观模块的 .preferences 规则给出。
+ * 弹出层贴着导航栏展开，宽度收在侧栏一带，高度不超过窗口，内容多时在层内滚动，不盖住对话和输入区。
+ */
+.panel {
+  width: min(300px, calc(100vw - var(--rail-width, 72px) - 20px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 偏好读写出问题时的说明。用错误色，换主题不减弱。没有内容时不占位置。 */
+.panel .problem {
+  color: var(--danger, #bd4a32);
+}
+
+.panel .problem:empty {
+  display: none;
+}

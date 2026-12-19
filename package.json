@@ -21,6 +21,7 @@
     "zod": "4.6.7"
   },
   "optionalDependencies": {
+    "@agentclientprotocol/codex-acp": "2.16.0",
     "@anthropic-ai/claude-agent-sdk": "0.3.348"
   },
   "devDependencies": {

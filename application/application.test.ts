@@ -488,3 +488,31 @@ test("同一运行目录可替换通信规则，移除配置后仍可读取原�
     assert.equal((await app.send("A", { to: "B", content: "again" })).status, "stored");
   } finally { await app.close(); }
 });
+
+test("独立收件只订阅已加入的地址，区分补收和新消息，不启动外部程序", local, async t => {
+  const app = await startApplication({ directory: temp(t), instances });
+  t.after(() => app.close());
+  for (const id of ["A","B"]) app.open(id,"local",process.cwd());
+  await assert.rejects(app.ensureReceiving("B"), /not_joined/);
+  for (const id of ["A","B"]) await app.configure(id, { join_communication:true });
+  const before = await app.send("A", { to:"B", content:"earlier" });
+  const arrivals: [string, boolean][] = [];
+  const both = Promise.withResolvers<void>();
+  app.watch(e => {
+    if (e.type === "received" && e.session_id === "B") {
+      arrivals.push([e.id,e.replay]);
+      if (arrivals.length === 2) both.resolve();
+    }
+  });
+  await Promise.all([app.ensureReceiving("B"),app.ensureReceiving("B")]);
+  const after = await app.send("A",{ to:"B", content:"new" });
+  await both.promise;
+  assert.deepEqual(arrivals,[[before.id,true],[after.id,false]]);
+  const b = app.status("B");
+  assert.deepEqual([b.connected,b.receiving,b.last_run],[false,true,undefined]);
+  await assert.rejects(app.run("B","direct","ignored"), /offline/);
+  assert.ok((await app.start("B")).receiving);
+  assert.ok(!(await app.stop("B")).receiving);
+  await app.ensureReceiving("B");
+  assert.equal((await app.configure("B",{join_communication:false})).receiving,false);
+});

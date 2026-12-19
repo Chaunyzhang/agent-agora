@@ -1,0 +1,59 @@
+/*
+ * 标准与紧凑两套密度。这里只定义尺寸变量，结构在 shell.css，外观在 themes/。
+ * 切换布局只改 body 上的标记，页面不重建任何元素，输入框、选区和滚动位置都留在原处。
+ * body 尚未带布局标记时也用标准布局。
+ */
+:root,
+body[data-layout='standard'] {
+  /* 三栏宽度。导航栏随窗口宽度分三档，由 shell.css 选用。 */
+  --rail-wide: 72px;
+  --rail-medium: 64px;
+  --rail-narrow: 60px;
+  --sidebar-messages: 288px;
+  --sidebar-contacts: 220px;
+
+  /* 行与留白 */
+  --header: 72px;
+  --row: 64px;
+  --gutter: clamp(16px, 2.5vw, 34px);
+  --nav-item-width: 52px;
+  --nav-item-height: 60px;
+  --nav-gap: 10px;
+
+  /* 对话 */
+  --history-gap: 18px;
+  --history-pad: 26px;
+  --bubble-pad: 10px 14px;
+  --composer-space: 12px;
+  --composer-bottom: 22px;
+  --composer-pad: 14px;
+
+  /* 执行状态装饰 */
+  --effect-width: 44px;
+  --effect-height: 20px;
+}
+
+body[data-layout='compact'] {
+  --rail-wide: 64px;
+  --rail-medium: 60px;
+  --rail-narrow: 56px;
+  --sidebar-messages: 248px;
+  --sidebar-contacts: 196px;
+
+  --header: 56px;
+  --row: 48px;
+  --gutter: clamp(12px, 1.8vw, 24px);
+  --nav-item-width: 48px;
+  --nav-item-height: 52px;
+  --nav-gap: 6px;
+
+  --history-gap: 10px;
+  --history-pad: 16px;
+  --bubble-pad: 7px 12px;
+  --composer-space: 8px;
+  --composer-bottom: 14px;
+  --composer-pad: 10px;
+
+  --effect-width: 36px;
+  --effect-height: 16px;
+}

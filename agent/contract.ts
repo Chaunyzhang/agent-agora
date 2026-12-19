@@ -15,9 +15,23 @@ export type Run = Readonly<{
   source_id?: string;
 }>;
 
+export type ToolActivity = {
+  id: string; // Opaque, scoped to one execution. Never the provider's tool call ID.
+  name?: string;
+  status: "started" | "updated" | "completed" | "failed";
+};
+
+// The adapter's choice for one opaque tool call. Only the provider can report the turn result.
+export type PermissionDecision = {
+  id: string;
+  selection: "allow_once" | "decline" | "cancel" | "reject_once" | "unknown";
+};
+
 export type Update =
   | { type: "output"; mode: "append" | "replace"; text: string }
-  | { type: "activity"; activity: "tool" | "permission" | "usage" };
+  | { type: "activity"; activity: "tool"; tool?: ToolActivity }
+  | { type: "activity"; activity: "permission"; decision?: PermissionDecision }
+  | { type: "activity"; activity: "usage" | "notice" };
 
 export type Outcome =
   | { status: "completed" | "cancelled" }
@@ -40,10 +54,14 @@ export type AgentObservation = Readonly<{
   status?: "running" | Outcome["status"];
   error?: string;
 }>;
-export type Permission = { tool: string; input: unknown };
+export type Permission = { tool: string; input: unknown; tool_call_id?: string };
+// Only "unavailable" guarantees no input was submitted. Never retry an unknown delivery automatically.
+export type InputResult = "accepted" | "unavailable" | "unknown";
+export type SubmitInput = (text: string) => Promise<InputResult>;
 export type Hooks = {
   timeoutMs?: number; // Execution budget, independent of the prompt and its idempotency key.
   onEvent?(event: RunEvent): void;
+  onInputReady?(target: Correlation, submit: SubmitInput): void;
   approve?(request: Correlation & Permission, signal: AbortSignal): Promise<boolean>;
 };
 
@@ -54,6 +72,8 @@ export type Context = {
   dispose: AbortSignal; // Release local resources even without a receipt.
   bind(externalRef: string): void;
   emit(update: Update): void;
+  // Offer only literal text to this execution. The adapter must never start a new turn or run a command.
+  offerInput?(submit: SubmitInput): void;
   approve(request: Permission): Promise<boolean>;
 };
 

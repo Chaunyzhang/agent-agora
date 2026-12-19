@@ -1,0 +1,49 @@
+/*
+ * 浅色主题。
+ * 其余变量来自原样式里写死的颜色，改为语义名后两套主题才能逐项对应。
+ * body 尚未带主题标记时也用这一套。
+ */
+:root,
+body[data-theme='light'] {
+  color-scheme: light;
+
+  /* 强调 */
+  --accent: #3169e8;
+  --accent-hover: #2458ce;
+  --accent-solid: #3169e8;
+  --accent-solid-hover: #2458ce;
+  --on-accent: #ffffff;
+  --focus: #3169e8;
+
+  /* 表面 */
+  --paper: #ffffff;
+  --raised: #ffffff;
+  --rail: #eef2fa;
+  --rail-hover: #e4eaf6;
+  --rail-current: #ffffff;
+  --pale: #f4f6fa;
+  --hover: #f4f6fa;
+  --active: #e8efff;
+  --line: #e6e9f0;
+  --line-strong: #d8deea;
+
+  /* 文字 */
+  --ink: #212937;
+  --muted: #667388;
+  --soft: #5e6c84;
+
+  /* 状态 */
+  --green: #21ac79;
+  --gold: #eea221;
+  --warning: #80580e;
+  --danger: #bd4a32;
+  --dot-idle: #c0c8d4;
+  --star-idle: #abb4c3;
+
+  /* 材质 */
+  --scroll-thumb: #cdd4df;
+  --backdrop: #17234040;
+  --shadow-chip: 0 2px 7px #26395a10;
+  --shadow-float: 0 2px 12px #26395a16;
+  --shadow-dialog: 0 16px 48px #1e304724;
+}

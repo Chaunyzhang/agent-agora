@@ -1,0 +1,368 @@
+/*
+ * 会话管理与设置类面板：详情、协作权限、会话控制、待核实请求、本机接入、设置弹出层。
+ * 弹窗样式使用语义类，例如 .details-dialog。
+ * 规则顺序与原文件一致。须在 base.css、surfaces.css、chat.css 之后载入。
+ */
+
+/* 说明、警告与结果文字 */
+.detail-warning,
+.detail-result,
+.recovery-status {
+  color: var(--warning);
+  font-size: 13px;
+}
+
+.detail-result:empty {
+  display: none;
+}
+
+/* 弹窗里的文字按钮 */
+.detail-permissions,
+.detail-recovery,
+.detail-resources button,
+.workspace-check,
+.workspace-choice button {
+  justify-self: start;
+  color: var(--accent);
+}
+
+.detail-resources button,
+.workspace-check,
+.workspace-choice button {
+  font-size: 13px;
+}
+
+/* ---------- 会话详情 ---------- */
+
+.details-dialog {
+  width: min(420px, 94vw);
+}
+
+.detail-form {
+  gap: 14px;
+}
+
+.detail-summary {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: var(--pale);
+  overflow-wrap: anywhere;
+}
+
+.detail-resources {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.detail-resources span {
+  margin-right: auto;
+}
+
+.detail-inspect {
+  color: var(--muted);
+  white-space: pre-line;
+}
+
+.workspace-choice {
+  min-width: 0;
+  color: var(--muted);
+}
+
+.workspace-choice label {
+  color: var(--ink);
+}
+
+.workspace-choice div {
+  display: flex;
+  gap: 16px;
+  margin-block: 6px;
+}
+
+.workspace,
+.detail-name {
+  width: 100%;
+}
+
+.detail-option {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.detail-reload {
+  margin-right: auto;
+  padding: 0;
+  color: var(--accent);
+}
+
+/* ---------- 协作权限 ---------- */
+
+.permissions-dialog {
+  width: min(560px, 94vw);
+  overflow-wrap: anywhere;
+}
+
+.permissions-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.permissions-dialog > :not(.permission-facts) {
+  flex: none;
+}
+
+.permission-select {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.permission-select label {
+  flex: 1;
+  min-width: 0;
+}
+
+.permission-reverse,
+.permission-refresh {
+  padding: 6px;
+  color: var(--accent);
+}
+
+.permissions-dialog footer {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.permission-refresh {
+  margin-right: auto;
+}
+
+.permission-direction {
+  font-size: 15px;
+  font-weight: 500;
+  white-space: normal;
+}
+
+.permission-settings > div,
+.turn-limit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.permission-settings span,
+.turn-limit label {
+  flex: 1;
+  gap: 2px;
+  font-size: 14px;
+}
+
+.permission-settings button,
+.turn-limit button {
+  padding: 6px 10px;
+  color: var(--accent);
+  background: var(--pale);
+}
+
+.permission-settings button:enabled:hover,
+.turn-limit button:enabled:hover {
+  background: var(--active);
+}
+
+.turn-limit input {
+  width: 72px;
+  height: 34px;
+}
+
+.local-limit {
+  margin-bottom: 12px;
+}
+
+.local-limit small {
+  margin: 0;
+}
+
+.permission-facts {
+  display: grid;
+  gap: 9px;
+  min-height: 120px;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: var(--pale);
+  overflow-y: auto;
+}
+
+.permission-facts:empty,
+.permission-status:empty,
+.permission-direction:empty {
+  display: none;
+}
+
+.permissions-dialog small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: pre-line;
+}
+
+.permissions-dialog .permission-status {
+  color: var(--warning);
+}
+
+/* ---------- 会话控制 ---------- */
+
+.controls-dialog[open] {
+  display: grid;
+  gap: 16px;
+}
+
+.controls-dialog small {
+  color: var(--muted);
+}
+
+.controls-dialog small:empty {
+  display: none;
+}
+
+.control-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.control-options label {
+  min-width: 0;
+}
+
+.control-options :is(button, .primary) {
+  height: 38px;
+}
+
+.control-compact {
+  justify-self: start;
+}
+
+/* ---------- 待核实请求 ---------- */
+
+.recovery-dialog {
+  width: min(500px, 94vw);
+  overflow-wrap: anywhere;
+}
+
+.recovery-dialog[open] {
+  display: grid;
+  gap: 12px;
+}
+
+.recovery-run,
+.recovery-receipt,
+.recovery-status {
+  user-select: text;
+  white-space: pre-line;
+}
+
+.recovery-dialog :is(section, small):empty {
+  display: none;
+}
+
+.recovery-dialog label {
+  min-width: 0;
+}
+
+.recovery-content {
+  width: 100%;
+}
+
+.recovery-dialog footer,
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.recovery-refresh {
+  margin-right: auto;
+  padding: 0;
+}
+
+.recovery-review,
+.recovery-refresh,
+.recovery-actions button {
+  color: var(--accent);
+}
+
+.recovery-more {
+  margin-left: auto;
+}
+
+/* ---------- 设置弹出层 ---------- */
+
+.preferences {
+  padding: 16px;
+}
+
+.preferences label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.preferences small {
+  display: block;
+  margin-top: 10px;
+  color: var(--muted);
+}
+
+.preferences .local-open {
+  width: 100%;
+  margin: 0 0 14px;
+}
+
+/* ---------- 本机接入与诊断 ---------- */
+
+.local-dialog {
+  width: min(440px, 94vw);
+}
+
+.local-dialog small {
+  display: block;
+  margin: 14px 0;
+  color: var(--muted);
+}
+
+.local-profiles label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  padding: 8px 12px;
+  border-radius: var(--round);
+  background: var(--pale);
+}
+
+.local-profiles span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.local-refresh {
+  margin-right: auto;
+  padding: 0;
+  color: var(--accent);
+}
+
+.local-dialog footer {
+  flex-wrap: wrap;
+}

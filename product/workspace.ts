@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { isAbsolute, join, sep } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import type { Application } from "../application/host.ts";
 import type { SessionValidation } from "../agent/runtime.ts";
 import { key, type Creation, type ProductStore, type WorkspaceRoot } from "./store.ts";
+import { allowed, check, identify } from "./workspace-root.mjs";
 
 export const workspaceId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
 const text = z.string().min(1).refine(s => s.isWellFormed() && !s.includes("\0"));
@@ -15,18 +17,10 @@ export type WorkspaceEntry = z.infer<typeof catalogEntry>;
 type Request = Pick<Creation, "title" | "instance_id" | "request_id"> & { workspace_id?: string };
 type Status = "ready" | "unavailable" | "changed" | "revoked" | "unverified" | "pending" | "reconnect_required";
 
-function identify(location: string): WorkspaceRoot {
-  const root = realpathSync.native(location);
-  const stat = lstatSync(root, { bigint: true });
-  if (!stat.isDirectory()) throw new Error("invalid_workspace");
-  return { location, root, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(":") };
-}
-
-function check(expected: WorkspaceRoot): Status {
-  try {
-    const actual = identify(expected.location);
-    return actual.root === expected.root && actual.identity === expected.identity ? "ready" : "changed";
-  } catch { return "unavailable"; }
+// A host registration names a specific profile and an existing immutable pin.
+// A missing pin must never be reconstructed from whatever is at the path today.
+function managedId(profile: string, value: WorkspaceRoot) {
+  return createHash("sha256").update(JSON.stringify([profile, value.location, value.root, value.identity])).digest("hex");
 }
 
 // L1 stores the resolved cwd, even for sessions without a creation receipt.
@@ -45,7 +39,7 @@ function requireReady(status: Status) {
 // Only the trusted host supplies paths. The inventory grants selection, never tool permissions.
 export function localWorkspaces(store: ProductStore, options: {
   directory: string; instances: object; workspaces?: Record<string,string>; workspaceCatalog?: WorkspaceEntry[];
-}) {
+}, enrollments?: Record<string, string>) {
   const data = realpathSync.native(options.directory);
   const parent = join(data, "workspaces");
   const defaults = new Map<string,string>();
@@ -65,8 +59,7 @@ export function localWorkspaces(store: ProductStore, options: {
       try { value = identify(location); }
       catch { throw new Error("invalid_workspace"); }
     }
-    if (value.root === sep || value.root === data || value.root.startsWith(data + sep) ||
-        data.startsWith(value.root + sep)) throw new Error("invalid_workspace");
+    if (!allowed(value, data)) throw new Error("invalid_workspace");
     registered.set(id, value);
   }
   for (const [profile, path] of Object.entries(config.data)) {
@@ -82,6 +75,25 @@ export function localWorkspaces(store: ProductStore, options: {
     catalog.set(id,entry);
   }
   for (const [id, root] of registered) if (!store.workspaceRoot(id)) store.registerRoot(id, root);
+
+  function managedEntry(id: string, profile: string, value: WorkspaceRoot) {
+    if (catalog.has(id)) throw new Error("invalid_workspace");
+    if (!validProfile(profile) || !allowed(value, data)) return;
+    const label = Array.from(basename(value.root)).slice(0, 56).join("");
+    const duplicate = [...catalog.values()].some(e => e.profiles.includes(profile) && e.name === label);
+    return { workspace_id: id, profiles: [profile], path: value.location,
+      name: duplicate ? label + " · " + id.slice(0, 8) : label };
+  }
+  const damaged = new Set<string>();
+  for (const [id, profile] of Object.entries(enrollments ?? {})) {
+    const value = store.workspaceRoot(id);
+    // Preserve unavailable references for explicit recovery. They must not
+    // authorize creation, reactivate on selection or prevent unrelated work.
+    const entry = value && id === managedId(profile, value) && managedEntry(id, profile, value);
+    if (!entry) { damaged.add(id); continue; }
+    catalog.set(id, entry);
+    registered.set(id, value);
+  }
 
   function list(profile: string) {
     const root = defaults.get(profile);
@@ -151,6 +163,42 @@ export function localWorkspaces(store: ProductStore, options: {
 
   function attach(app: Application) {
     const current = (id: string) => app.status(id, { includeCwd:true });
+    function addWorkspace(profile: string, value: WorkspaceRoot, prepare: (id: string) => () => void) {
+      if (!enrollments || !validProfile(profile)) throw new Error("forbidden");
+      requireReady(check(value));
+      const id = managedId(profile, value);
+      if (damaged.has(id)) throw new Error("workspace_changed");
+      for (const row of app.list()) {
+        if (!damaged.size && row.state !== "unknown") continue;
+        const receipt = store.creation(row.session_id);
+        const same = current(row.session_id).cwd === value.root;
+        if (same && receipt && damaged.has(receipt.workspace_id)) throw new Error("workspace_changed");
+        if (row.state === "unknown" && (same || (receipt && expected(receipt)?.identity === value.identity))) {
+          throw new Error("session_uncertain");
+        }
+      }
+      for (const [other, pinned] of registered) {
+        if (pinned.location !== value.location && pinned.root !== value.root) continue;
+        if (pinned.root !== value.root || pinned.identity !== value.identity) throw new Error("workspace_changed");
+        if (catalog.get(other)?.profiles.includes(profile)) {
+          requireReady(availability(other));
+          return other;
+        }
+      }
+      const entry = managedEntry(id, profile, value);
+      if (!entry) throw new Error("invalid_workspace");
+      const publish = prepare(id);
+      // The pin alone grants no access. A retry after interruption may find it
+      // on disk, but only an explicit host commit can add it to the catalog.
+      const prior = store.workspaceRoot(id);
+      if (prior && managedId(profile, prior) !== id) throw new Error("workspace_changed");
+      if (!prior) store.registerRoot(id, value);
+      requireReady(check(value));
+      publish();
+      registered.set(id, value);
+      catalog.set(id, entry);
+      return id;
+    }
     const bindings = new Map<string,ReturnType<typeof binding>>();
     function inspect(id: string) {
       if (!bindings.has(id)) bindings.set(id,binding(id,current(id),app.requiresValidation(id)));
@@ -281,7 +329,7 @@ export function localWorkspaces(store: ProductStore, options: {
         }
       }
     }
-    return { app:managed, blocked, readable, details, create, checkRestored };
+    return { app:managed, blocked, readable, details, create, checkRestored, addWorkspace };
   }
   return { attach, list, defaults, validation };
 }

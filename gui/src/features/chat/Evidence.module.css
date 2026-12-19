@@ -1,0 +1,24 @@
+/*
+ * 处理经过里追加的工具与动作记录。只管这一小块的间隔和层次，颜色取主题变量。
+ * 字号和次要文字色沿用处理经过面板里 small、b 的既有规则，两套主题下都可读。
+ */
+.evidence {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+
+.run {
+  margin-top: 9px;
+}
+
+.group {
+  margin-top: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.label {
+  color: var(--accent);
+  font-weight: 500;
+}

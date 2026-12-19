@@ -3,25 +3,30 @@ import { closeSync, linkSync, lstatSync, openSync, readdirSync, unlinkSync } fro
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { key, type Turn } from "./store.ts";
+import type { ToolRun } from "./tool-activity.ts";
 
 export type Attempt = {
   id: string; parent_id: string | null; from: string; to: string; action: "send" | "reply";
   delivery: "stored" | "unconfirmed" | "rejected" | "pending"; message_id: string | null; received: true | null;
-  relay: "scheduled" | "blocked" | "not_requested" | "unconfirmed" | "duplicate";
+  relay: "scheduled" | "appended" | "blocked" | "not_requested" | "unconfirmed" | "duplicate";
   reason: string | null; run_id: string | null; at: string;
 };
 export type ActivityScope = {
+  tools?(snapshot: ToolRun): void;
   begin(parent_id: string | null, from: string, to: string, action: Attempt["action"]): string | undefined;
   update(id: string, patch: Partial<Pick<Attempt, "delivery" | "message_id" | "received" | "relay" | "reason" | "run_id">>): void;
   finish(rootConfirmed?: boolean): void;
 };
 type Activity = {
   state: "untracked" | "recording" | "closed" | "partial" | "unavailable";
-  attempts: Attempt[]; unverified?: true;
+  attempts: Attempt[]; unverified?: true; tools?: ToolRun[] | null;
 };
 
 const limit = 128;
-const schema = [
+export const toolSchema = `CREATE TABLE tool_runs (root TEXT NOT NULL, run TEXT NOT NULL, value TEXT NOT NULL, digest TEXT NOT NULL,
+    PRIMARY KEY(root, run)) STRICT, WITHOUT ROWID`;
+export const activitySchema = [
+  toolSchema,
   "CREATE TABLE owner (id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL) STRICT",
   "CREATE TABLE roots (run TEXT PRIMARY KEY, binding TEXT NOT NULL, state TEXT NOT NULL, count INTEGER) STRICT",
   `CREATE TABLE attempts (run TEXT NOT NULL, position INTEGER NOT NULL, value TEXT NOT NULL, digest TEXT NOT NULL,
@@ -36,7 +41,7 @@ function initialize(file: string, identity: string) {
     const db = new DatabaseSync(temporary, { timeout: 0 });
     try {
       db.exec("BEGIN EXCLUSIVE");
-      for (const sql of schema) db.exec(sql);
+      for (const sql of activitySchema) db.exec(sql);
       db.prepare("INSERT INTO owner VALUES (1,?)").run(identity);
       db.exec("COMMIT");
     } finally { db.close(); }
@@ -73,7 +78,7 @@ function connect(directory: string, owner: string) {
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
     const objects = db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
-    if (objects.length !== schema.length || schema.some(sql => !objects.some(row => row.sql === sql)) ||
+    if (objects.length !== activitySchema.length || activitySchema.some(sql => !objects.some(row => row.sql === sql)) ||
         db.prepare("SELECT identity FROM owner WHERE id=1").get()?.identity !== identity) {
       throw new Error("wrong_activity_database");
     }
@@ -89,6 +94,7 @@ function connect(directory: string, owner: string) {
 
 export function openActivity(directory: string, owner: string) {
   let db: DatabaseSync | undefined;
+  let toolWrites = true;
   const active = new Set<string>();
   function close() {
     active.clear();
@@ -121,6 +127,16 @@ export function openActivity(directory: string, owner: string) {
         entries.set(attempt.id, { position, attempt });
       }
       return {
+        tools(snapshot) {
+          if (finished || !toolWrites || !active.has(run)) return;
+          try {
+            const value = JSON.stringify(snapshot);
+            const digest = key("activity-tools",root,snapshot.run_id,value);
+            db.prepare(`INSERT INTO tool_runs VALUES (?,?,?,?) ON CONFLICT(root,run)
+              DO UPDATE SET value=excluded.value, digest=excluded.digest`)
+              .run(run,snapshot.run_id,value,digest);
+          } catch { toolWrites = false; }
+        },
         begin(parent_id, from, to, action) {
           return guard(() => {
             if (finished) return;
@@ -166,6 +182,20 @@ export function openActivity(directory: string, owner: string) {
     });
   }
 
+  function readTools(db: DatabaseSync, run: string, root: string): ToolRun[] | null | undefined {
+    try {
+      const rows = db.prepare("SELECT run,value,digest FROM tool_runs WHERE root=? LIMIT ?").all(run,limit + 2);
+      if (rows.length > limit + 1 || !toolWrites) return null;
+      if (!rows.length) return;
+      return rows.map(item => {
+        if (typeof item.value !== "string" || typeof item.run !== "string" ||
+            key("activity-tools",root,item.run,item.value) !== item.digest) throw new Error("invalid_tool_record");
+        const snapshot = JSON.parse(item.value) as ToolRun;
+        if (snapshot.run_id !== item.run) throw new Error("invalid_tool_record");
+        return snapshot;
+      });
+    } catch { return null; }
+  }
   function read(t: Turn): Activity {
     return guard<Activity | undefined>(db => {
       const run = t.run_id;
@@ -182,7 +212,8 @@ export function openActivity(directory: string, owner: string) {
       }
       const state = group.state === "closed" ? "closed" :
         group.state === "recording" && active.has(run) ? "recording" : "partial";
-      return { state, attempts };
+      const tools = readTools(db,run,group.binding);
+      return { state, attempts, ...(tools !== undefined && {tools}) };
     }) ?? { state: "unavailable", attempts: [] };
   }
   return { start, read, close };

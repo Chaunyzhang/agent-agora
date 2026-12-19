@@ -1,0 +1,252 @@
+/*
+ * 基础外观：文字、原生控件、聚焦提示和几个通用语义类。两套主题共用，颜色只取语义变量。
+ * 全局选择器只用原生元素和稳定语义类，不依赖元素 ID。
+ */
+:root {
+  --round: 8px;
+  --round-panel: 12px;
+  --round-dialog: 14px;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  user-select: none;
+}
+
+/* 主题变量挂在 body 上，文字色和底色必须在 body 取值，不能从 :root 继承。 */
+body {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---------- 文字 ---------- */
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+h2 {
+  font-size: 18px;
+}
+
+h3 {
+  font-size: 15px;
+}
+
+h2,
+.preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a {
+  color: var(--accent);
+}
+
+a:hover {
+  color: var(--accent-hover);
+}
+
+time {
+  color: var(--soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+::placeholder {
+  color: var(--soft);
+}
+
+svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- 控件 ---------- */
+
+button,
+input,
+textarea,
+select {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+}
+
+input {
+  accent-color: var(--accent-solid);
+}
+
+button,
+select,
+summary {
+  cursor: pointer;
+}
+
+/* 个别平台的下拉列表按页面颜色绘制，这里与弹出层保持一致。 */
+select option {
+  color: var(--ink);
+  background: var(--raised);
+}
+
+textarea {
+  width: 100%;
+  font-size: 15px;
+  resize: none;
+  user-select: text;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--round);
+  white-space: nowrap;
+}
+
+/* :where 不增加优先级，各语义类自己的悬停样式照常覆盖。禁用的按钮没有悬停反馈。 */
+button:hover:where(:enabled) {
+  background: var(--hover);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button.primary {
+  height: 34px;
+  padding: 0 14px;
+  color: var(--on-accent);
+  font-size: 14px;
+  font-weight: 500;
+  background: var(--accent-solid);
+}
+
+button.primary:hover:where(:enabled) {
+  background: var(--accent-solid-hover);
+}
+
+.square {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+}
+
+.square:hover {
+  color: var(--ink);
+}
+
+/* ---------- 聚焦 ---------- */
+
+/* 只在键盘操作时出现。用 :where 保持最低优先级，组件可以按需改位置，但不应取消。 */
+:where(button, select, input, textarea, summary, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 复选框、单选框和实心按钮的内描边看不清，改到外侧。 */
+:where(input[type='checkbox'], input[type='radio'], button.primary):focus-visible {
+  outline-offset: 2px;
+}
+
+/* ---------- 通用语义类 ---------- */
+
+.line,
+.person,
+.filters,
+.search,
+.filter,
+.source,
+.status {
+  display: flex;
+  align-items: center;
+}
+
+/* 搜索框：聚焦提示画在整个框上，内部输入框不再单独描边。 */
+.search {
+  flex: none;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--round);
+  color: var(--soft);
+  background: var(--pale);
+}
+
+.search input {
+  flex: 1;
+  height: 100%;
+  color: var(--ink);
+}
+
+.search input:focus-visible {
+  outline: none;
+}
+
+.search:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--focus);
+}
+
+/* 状态文字前的圆点。运行中用状态色，离线用提醒色，其余为中性色。 */
+.status {
+  flex: none;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.status::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot-idle);
+}
+
+.status[data-running='true']::before {
+  background: var(--green);
+}
+
+.status[data-state='offline']::before {
+  background: var(--gold);
+}
+
+/* 滚动区域 */
+.scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+.scroll > p {
+  margin: 42px 0;
+  color: var(--soft);
+  text-align: center;
+}
