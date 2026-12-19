@@ -1,20 +1,19 @@
 /*
- * 页面骨架：导航、侧栏、内容三个区域，以及入口状态和窄窗排列。
+ * 各种骨架共用的结构：导航、侧栏、内容三个区域，面板和滚动区。
  *
- * 原先网格放在 body 上。现在 React 挂在 #root，网格放在直接包含 nav 的那一层：
- * #root 本身，或者 #root 下的一层包裹元素。body 上的 data-entry 决定侧栏宽度和窄窗取舍。
- * 「对话已打开」的判断同时认 .chat 面板和内容区里的 role="log"，两者都要求未被 hidden 隐藏。
+ * React 挂在 #root。网格放在直接包含 nav 的那一层：#root 本身，或者 #root 下的一层包裹元素。
+ * 三个区域怎样排列由 layouts/shells/ 下的骨架文件决定，每个文件只在 body[data-shell] 等于自己的编号时生效。
+ * 骨架只读 body 上的标记，不按页面编号或组件结构判断：
+ *   data-opens  当前页面可打开的对话列在侧栏（side）还是内容区（content）
+ *   data-chat   当前页面是否打开着对话（open、closed）
+ *   data-side   侧栏是否被用户收起（open、collapsed）
+ * 侧栏宽度 --sidebar 按页面登记在 density.css。
  */
 body {
   --rail-width: var(--rail-wide);
-  --sidebar: var(--sidebar-messages);
   height: 100dvh;
   margin: 0;
   overflow: hidden;
-}
-
-body[data-entry='contacts'] {
-  --sidebar: var(--sidebar-contacts);
 }
 
 #root {
@@ -23,9 +22,6 @@ body[data-entry='contacts'] {
 
 :where(#root, #root > *):has(> nav) {
   display: grid;
-  grid-template-areas: 'nav side content';
-  grid-template-columns: var(--rail-width) var(--sidebar) minmax(0, 1fr);
-  grid-template-rows: 100%;
   height: 100%;
   overflow: hidden;
 }
@@ -35,13 +31,6 @@ body[data-entry='contacts'] {
 :where(#root, #root > *) > nav {
   grid-area: nav;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-/* 导航栏最后一项（设置）沉到底部。 */
-:where(#root, #root > *) > nav > :is(button, a):last-child:not(:first-child) {
-  margin-top: auto;
 }
 
 :where(#root, #root > *) > aside {
@@ -58,6 +47,11 @@ body[data-entry='contacts'] {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+/* 收起侧栏的按钮只在支持收起的骨架里显示。 */
+.side-toggle {
+  display: none;
 }
 
 /* ---------- 面板 ---------- */
@@ -91,85 +85,34 @@ main > :is(section, .panel) {
   overscroll-behavior: contain;
 }
 
-/* 设置弹出层贴着导航栏左下角展开。 */
+/* 设置弹出层贴着设置按钮展开，放不下时翻到另一侧。不依赖导航栏的宽度和位置。 */
+:where(#root, #root > *) > nav > [popovertarget] {
+  anchor-name: --settings;
+}
+
 .preferences[popover] {
-  inset: auto auto 16px calc(var(--rail-width) + 4px);
+  position-anchor: --settings;
+  position-area: right span-top;
+  position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  inset: auto;
   margin: 0;
+  /* 高度不超过按钮一侧剩下的空间，放不下时在弹出层内滚动。 */
+  max-height: 100%;
+  overflow-y: auto;
+  /* 竖排导航时与导航栏右缘留出 4px，和按钮之间的距离随导航栏宽度变化。 */
+  margin-inline-start: calc((var(--rail-width) - var(--nav-item-width)) / 2 + 4px);
 }
 
-/* 宽窗下消息入口的列表始终可见，不需要返回按钮。 */
-body[data-entry='messages'] .back {
-  display: none;
-}
-
-/* ---------- 中等宽度：侧栏让出空间 ---------- */
+/* ---------- 导航栏随窗口宽度分三档 ---------- */
 
 @media (max-width: 900px) {
   body {
     --rail-width: var(--rail-medium);
   }
-
-  :where(#root, #root > *):has(> nav) {
-    grid-template-columns: var(--rail-width) min(var(--sidebar), 27vw) minmax(0, 1fr);
-  }
 }
-
-/* ---------- 窄窗：侧栏与内容上下排列，同一时间只显示其一 ---------- */
 
 @media (max-width: 680px) {
   body {
     --rail-width: var(--rail-narrow);
-  }
-
-  :where(#root, #root > *):has(> nav) {
-    grid-template-areas:
-      'nav side'
-      'nav content';
-    grid-template-columns: var(--rail-width) minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-  }
-
-  /* 消息入口：没有打开对话时列表占满整列。 */
-  body[data-entry='messages'] :where(#root, #root > *) > aside {
-    grid-row: 1 / -1;
-  }
-
-  body[data-entry='messages']:not(:has(:is(.chat, main [role='log']):not([hidden], [hidden] *)))
-    :where(#root, #root > *)
-    > main {
-    display: none;
-  }
-
-  /* 任一入口：对话打开后让出侧栏，靠返回按钮回到列表。 */
-  body:has(:is(.chat, main [role='log']):not([hidden], [hidden] *)) :where(#root, #root > *) > aside {
-    display: none;
-  }
-
-  body[data-entry='messages'] .back {
-    display: inline-flex;
-  }
-
-  /* 通讯录入口：分组横排在内容上方。 */
-  body[data-entry='contacts'] :where(#root, #root > *) > aside {
-    flex-direction: row;
-  }
-
-  .groups {
-    flex-direction: row;
-  }
-
-  .groups > header {
-    display: none;
-  }
-
-  body[data-entry='contacts'] .source {
-    padding: 0 10px;
-    white-space: nowrap;
-  }
-}
-
-@media (max-width: 390px) {
-  body[data-entry='contacts'] .source {
-    display: none;
   }
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evidenceView } from "../src/features/chat/evidence.ts";
+import { evidenceView } from "../src/model/rules/evidence.ts";
 
 const names = new Map([["s1", "小林"]]);
 const run = {

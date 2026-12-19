@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deliveryHint, presence, queueHint, turnLabel } from "../src/model/labels.ts";
-import { sendPlan } from "../src/features/chat/delivery.ts";
-import { executing } from "../src/features/chat/presence.ts";
+import { sendPlan } from "../src/model/rules/delivery.ts";
+import { executing } from "../src/model/rules/execution.ts";
 
 const standby = { contact_id:"x", conversation_id:"y", session_id:"s", name:"译者", state:"offline",
   connected:false, receiving:false, joined:true, preparing:false, can_wake:true, can_send:true,

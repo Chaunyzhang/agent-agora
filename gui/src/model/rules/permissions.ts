@@ -1,5 +1,5 @@
-import type { Contact, LocalHost, PeerPermissions } from "../../model/index.ts";
-import { pick } from "./shared.ts";
+import type { Contact, LocalHost, PeerPermissions } from "../../desktop/contract.ts";
+import { lookup } from "./lookup.ts";
 
 const reasons = {
   not_joined: "未加入通信", target_not_joined: "对方未加入通信", action_disabled: "动作未开放",
@@ -14,7 +14,7 @@ const reasons = {
 };
 // null 才表示检查未拦截。缺省或不认识的原因都不能当作放行。
 const result = (blocked: string | null | undefined, ok: string): string =>
-  blocked === null ? ok : pick(reasons, blocked) || "条件待核实";
+  blocked === null ? ok : lookup(reasons, blocked) || "条件待核实";
 export const flag = (value: boolean | null | undefined, yes: string, no: string): string =>
   value === true ? yes : value === false ? no : "未知";
 const replies = { default: "默认规则", reply_action: "跟随回复动作", explicit: "明确指定", disabled: "已关闭" };
@@ -41,7 +41,7 @@ export function facts(data: PeerPermissions, from: string, to: string): Fact[] {
     const a = data.actions[key];
     line(label + " · " + result(a.blocked, "方向检查未拦截") + (key === "reply" ? "（需有效原消息）" : ""),
       [flag(a.granted, "已授权", "未授权"), flag(a.registered, "工具已登记", "工具未登记"),
-        flag(a.path, "路径放行", "路径未放行"), "ACP 显式审批 " + (pick(approval, a.approval) || "未知")].join(" · "));
+        flag(a.path, "路径放行", "路径未放行"), "ACP 显式审批 " + (lookup(approval, a.approval) || "未知")].join(" · "));
   }
   line("送达后接力 · " + result(data.relay?.blocked, "接力检查未拦截"),
     "还需匹配本次实时收件，送达不表示已执行。上限为 0 不限制发送和回复。");
@@ -51,9 +51,9 @@ export function facts(data: PeerPermissions, from: string, to: string): Fact[] {
     const answer = flag(reply.allowed, "允许", result(reply.blocked, "受限"));
     line(name + " · 我发起执行 " + result(endpoint.execution_blocked, "当前未拦截"),
       [[flag(endpoint.joined, "已加入", "未加入"), flag(endpoint.connected, "已连接", "未连接"),
-        flag(endpoint.receiving, "收件中", "未在收件"), "模型工具" + (pick(tools, endpoint.model_tools) || "未知")].join(" · "),
+        flag(endpoint.receiving, "收件中", "未在收件"), "模型工具" + (lookup(tools, endpoint.model_tools) || "未知")].join(" · "),
         endpoint.workspace_blocked && result(endpoint.workspace_blocked, ""),
-        "后台代答 " + answer + "（" + (pick(replies, reply.source) || "来源待核实") + "）"].filter(Boolean).join("\n"));
+        "后台代答 " + answer + "（" + (lookup(replies, reply.source) || "来源待核实") + "）"].filter(Boolean).join("\n"));
   }
   return rows;
 }
@@ -91,7 +91,7 @@ const messages = {
 };
 
 /** 变更未成的说明。没有对应文案时返回 undefined，调用方不得显示原始代码。 */
-export const changeProblem = (code: string | null | undefined): string | undefined => pick(messages, code);
+export const changeProblem = (code: string | null | undefined): string | undefined => lookup(messages, code);
 
 /**
  * 提交一次受管变更并给出结论。系统窗口里取消、版本过期和拒绝都在结果的 error 里。

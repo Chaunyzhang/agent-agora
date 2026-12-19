@@ -107,3 +107,23 @@
   background: var(--pale);
   user-select: text;
 }
+
+/* 选择背景图片：次要操作，跟在下拉框后面。 */
+.settings .pick {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--round);
+  color: var(--accent);
+  font-size: 12px;
+  background: var(--pale);
+}
+
+.settings .pick:hover {
+  background: var(--active);
+}
+
+.settings .pick:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}

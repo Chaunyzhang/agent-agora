@@ -1,16 +1,18 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ReactElement, RefObject } from "react";
 import { flushSync } from "react-dom";
+import { isBackgroundImage } from "../appearance/index.ts";
 import type { Appearance } from "../appearance/index.ts";
+import { backgroundSource } from "../desktop/client.ts";
 import { Chat } from "../features/chat/index.ts";
-import { ContactDirectory, ContactGroups } from "../features/contacts/index.ts";
-import { Messages, Welcome } from "../features/messages/index.ts";
 import { SessionPanels, TurnLimit } from "../features/sessions/index.ts";
 import { LocalSetup } from "../features/settings/index.ts";
-import { hint } from "../model/index.ts";
+import { allContacts, hint, knownCategory } from "../model/index.ts";
 import type { createOperations, createSessions, Turn } from "../model/index.ts";
 import { Notice } from "../ui/Notice.tsx";
 import { Navigation } from "./Navigation.tsx";
+import { directoryPage, pageOf, pages } from "./pages.tsx";
+import type { PageContext } from "./pages.tsx";
 import { Settings } from "./Settings.tsx";
 import type { Preferences } from "./preferences.ts";
 import type { Revision } from "./revision.ts";
@@ -24,9 +26,9 @@ export interface AppProps {
   /** 每个窗口唯一的会话模型。事件订阅、历史、草稿和发送都在它里面。 */
   sessions: Sessions;
   ops: Operations;
-  /** 入口和各入口选中的联系人。 */
+  /** 当前页面和各页面选中的联系人。 */
   state: WindowState;
-  /** 打开的面板、本机接入窗口和通讯录分类。 */
+  /** 打开的面板、本机接入窗口、通讯录分类和侧栏是否收起。 */
   view: View;
   preferences: Preferences;
   /** 会话模型的变更版本。模型原地更新，页面按版本重新读取。 */
@@ -59,8 +61,7 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   const look = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot);
   const popover = useRef<HTMLDivElement>(null);
 
-  const contacts = nav.entry === "contacts";
-  const selectedId = contacts ? nav.contactsId : nav.messagesId;
+  const selectedId = nav.selected[nav.entry] ?? null;
   // 选择只记 contact_id。联系人不在目录里时不打开对话，等它出现后自动恢复。
   const item = selectedId === null ? undefined : sessions.contacts.get(selectedId);
   const online = sessions.connection === "online";
@@ -88,7 +89,6 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   const switchEntry = useCallback((entry: Entry): void => {
     flushSync(() => state.switchEntry(entry));
   }, [state]);
-  const browse = useCallback((): void => switchEntry("contacts"), [switchEntry]);
   const openChat = useCallback((id: string): void => {
     flushSync(() => state.select(id));
     focusChat();
@@ -96,9 +96,9 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   const back = useCallback((): void => {
     flushSync(() => state.clearSelection());
   }, [state]);
-  const changeCategory = useCallback((starredOnly: boolean): void => {
+  const changeCategory = useCallback((category: string): void => {
     flushSync(() => {
-      view.chooseCategory(starredOnly);
+      view.chooseCategory(category);
       state.clearSelection();
     });
   }, [state, view]);
@@ -116,8 +116,8 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   // 新会话创建成功：回到通讯录的全部联系人并打开它。创建窗口此时可能还没关，焦点等这一轮结束后再移。
   const created = useCallback((id: string): void => {
     view.closeCreate();
-    view.chooseCategory(false);
-    state.switchEntry("contacts");
+    view.chooseCategory(allContacts);
+    state.switchEntry(directoryPage);
     state.select(id);
     queueMicrotask(focusChat);
   }, [state, view]);
@@ -130,44 +130,63 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
   // 本机接入完成：回到通讯录的全部联系人，从列表开始。
   const connected = useCallback((): void => {
     view.showLocal(false);
-    view.chooseCategory(false);
-    state.switchEntry("contacts");
+    view.chooseCategory(allContacts);
+    state.switchEntry(directoryPage);
     state.clearSelection();
   }, [state, view]);
+
+  const toggleSide = useCallback((): void => {
+    flushSync(() => view.toggleSide());
+  }, [view]);
 
   // 外观立即生效。对话、输入框和列表都不重建，保存在后台按顺序进行。
   const changeAppearance = useCallback((next: Appearance): void => {
     flushSync(() => preferences.change(next));
   }, [preferences]);
+  const pickImage = useCallback((): void => {
+    void preferences.pickImage();
+  }, [preferences]);
+  const background = look.appearance.background;
+  const backdrop = isBackgroundImage(background) ? backgroundSource(background) : undefined;
+
+  // 每个页面都一直挂在文档里，不在当前页面时隐藏，滚动位置和筛选留在原处。
+  const context = (id: string): PageContext => ({
+    sessions, online, connection, createBlocked, createTitle, localHidden,
+    selectedId: nav.selected[id] ?? null,
+    chatOpen: id === nav.entry && !!item,
+    // 组织重新读取后部门可能已不存在，这时回到全部联系人。
+    category: knownCategory(shown.category, sessions.nodes),
+    epoch: shown.epoch,
+    view: look.appearance.pages[id]?.view ?? pageOf(id).views[0]?.id ?? "",
+    openChat, create, openLocal, switchEntry, changeCategory,
+  });
+  const contexts = pages.map(page => ({ page, context: context(page.id), hidden: page.id !== nav.entry }));
+  const active = pageOf(nav.entry);
+  const current = useMemo(() => ({
+    id: active.id, label: active.label, view: active.views[0]?.id ?? "",
+    views: active.views.map(view => ({ value: view.id, label: view.label })),
+  }), [active]);
 
   return (
     <>
-      <Navigation entry={nav.entry} settings={settingsId} onEntry={switchEntry} />
+      <Navigation entry={nav.entry} pages={pages} settings={settingsId} onEntry={switchEntry}
+        connection={{ label: connection, state: sessions.connection, running: online }}
+        sideCollapsed={shown.sideCollapsed} onToggleSide={toggleSide} />
       <aside aria-label="二级导航">
-        <Messages sessions={sessions} hidden={contacts} online={online} selectedId={nav.messagesId}
-          offline={connection} createBlocked={createBlocked} createTitle={createTitle} localHidden={localHidden}
-          onOpen={openChat} onCreate={create} onLocal={openLocal} />
-        <ContactGroups sessions={sessions} hidden={!contacts} starredOnly={shown.starredOnly}
-          onCategory={changeCategory} />
-        <small className="source status connection" id="connection" role="status"
-          data-state={sessions.connection} data-running={online}>
-          {connection}
-        </small>
+        {contexts.map(({ page, context, hidden }) => <Fragment key={page.id}>{page.side(context, hidden)}</Fragment>)}
       </aside>
       <main>
-        <Welcome hidden={contacts || !!item} localHidden={localHidden} onBrowse={browse} onLocal={openLocal} />
-        <ContactDirectory sessions={sessions} hidden={!contacts || !!item} online={online}
-          starredOnly={shown.starredOnly} epoch={shown.epoch} offline={connection}
-          createBlocked={createBlocked} createTitle={createTitle} localHidden={localHidden}
-          onOpen={openChat} onCreate={create} onLocal={openLocal} />
+        {contexts.map(({ page, context, hidden }) => (
+          <Fragment key={page.id}>{page.content(context, hidden)}</Fragment>
+        ))}
         {/* 同一联系人的对话在换入口、换外观时保持同一个实例，草稿、选区和阅读位置留在原处。 */}
         {item
-          ? <Chat key={item.contact_id} sessions={sessions} item={item} appearance={look.appearance}
+          ? <Chat key={item.contact_id} sessions={sessions} item={item} appearance={look.appearance} backdrop={backdrop}
               onBack={back} onDetails={details} onControls={controls} onRecovery={recovery} />
           : null}
       </main>
-      <Settings ref={popover} id={settingsId} appearance={look.appearance} problem={look.notice}
-        onAppearance={changeAppearance} onLocal={openLocal} />
+      <Settings ref={popover} id={settingsId} appearance={look.appearance} page={current} problem={look.notice}
+        onAppearance={changeAppearance} onPickImage={pickImage} onLocal={openLocal} />
       <LocalSetup ops={ops} online={online} count={sessions.contacts.size} open={shown.localOpen}
         onClose={closeLocal} onConnected={connected} TurnLimit={TurnLimit} />
       <Notice id="notice" text={notice} onDismiss={dismiss} />

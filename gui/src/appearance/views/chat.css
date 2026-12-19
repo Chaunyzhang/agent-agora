@@ -5,6 +5,26 @@
  * 须在 base.css 与 directory.css 之后载入。
  */
 
+/* ---------- 聊天背景图片 ---------- */
+
+/* 用户选的图片铺在对话面板最下层，只作装饰。面板自成一层，图片不会盖到面板外。 */
+.chat {
+  position: relative;
+  isolation: isolate;
+}
+
+.chat > .backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.28;
+  pointer-events: none;
+  user-select: none;
+}
+
 /* ---------- 标题栏 ---------- */
 
 .back {
@@ -29,6 +49,9 @@
   gap: var(--history-gap);
   padding: var(--history-pad) var(--gutter);
   user-select: text;
+  /* 聊天背景的底纹，由 themes/backgrounds.css 按选择给出，没有选择时不画。 */
+  background-image: var(--chat-pattern, none);
+  background-size: var(--chat-pattern-size, auto);
 }
 
 :is(.history, [role='log']) > p {

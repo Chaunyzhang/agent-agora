@@ -1,0 +1,83 @@
+/*
+ * 官方三栏：导航、侧栏、内容从左到右。没有骨架标记时也用这一种。
+ * 宽窗三栏并排；中等宽度侧栏让出空间；窄窗侧栏与内容上下排列，同一时间只显示其一。
+ */
+body:where(:not([data-shell]), [data-shell='classic']) {
+  & :where(#root, #root > *):has(> nav) {
+    grid-template-areas: 'nav side content';
+    grid-template-columns: var(--rail-width) var(--sidebar) minmax(0, 1fr);
+    grid-template-rows: 100%;
+  }
+
+  & :where(#root, #root > *) > nav {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  /* 导航栏最后一个按钮（设置）沉到底部，连接状态圆点跟在它下面。 */
+  & :where(#root, #root > *) > nav > :nth-last-child(1 of :is(button, a)):not(:first-child) {
+    margin-top: auto;
+  }
+
+  /* 竖排导航只显示连接状态的圆点，文字留给读屏和悬停说明。 */
+  & :where(#root, #root > *) > nav > .connection .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* 宽窗下列表在侧栏的页面始终看得到列表，不需要返回按钮。 */
+  &[data-opens='side'] .back {
+    display: none;
+  }
+
+  @media (max-width: 900px) {
+    & :where(#root, #root > *):has(> nav) {
+      grid-template-columns: var(--rail-width) min(var(--sidebar), 27vw) minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 680px) {
+    & :where(#root, #root > *):has(> nav) {
+      grid-template-areas:
+        'nav side'
+        'nav content';
+      grid-template-columns: var(--rail-width) minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+    }
+
+    /* 列表在侧栏的页面：没有打开对话时列表占满整列。 */
+    &[data-opens='side'] :where(#root, #root > *) > aside {
+      grid-row: 1 / -1;
+    }
+
+    &[data-opens='side']:not([data-chat='open']) :where(#root, #root > *) > main {
+      display: none;
+    }
+
+    /* 任一页面：对话打开后让出侧栏，靠返回按钮回到列表。 */
+    &[data-chat='open'] :where(#root, #root > *) > aside {
+      display: none;
+    }
+
+    &[data-opens='side'] .back {
+      display: inline-flex;
+    }
+
+    /* 列表在内容区的页面：侧栏横排在内容上方。 */
+    &[data-opens='content'] :where(#root, #root > *) > aside {
+      flex-direction: row;
+    }
+
+    & .groups {
+      flex-direction: row;
+    }
+
+    & .groups > header {
+      display: none;
+    }
+  }
+}

@@ -17,6 +17,7 @@ import { openChannel, openMail, type Mail } from "./mail.ts";
 import { conversations } from "./conversation.ts";
 import { key, ProductStore, type Letter } from "./store.ts";
 import { localWorkspaces, workspaceId, type WorkspaceEntry } from "./workspace.ts";
+import { organizationRules, parseOrganization, placement, visibleNodes } from "./organization.ts";
 
 const text = z.string().min(1).refine(s => s.isWellFormed() && !s.includes("\0"));
 const request_id = text.max(256);
@@ -68,6 +69,8 @@ type Options = Pick<Parameters<typeof startApplication>[0],
   acpIsolationVerified?: boolean; workspaces?: Record<string,string>;
   publisher?: string; workspaceCatalog?: WorkspaceEntry[]; interactionRules?: unknown;
   manageRestrictions?: ManageRestrictions;
+  /** 组织：成员、关系与模板。提供后由它生成通信规则、协作许可和接力上限，不能再单独提供这三项。 */
+  organization?: unknown;
 };
 
 // A misspelled restriction must not enable the default policy.
@@ -76,7 +79,7 @@ const optionKeys: Record<keyof Options, true> = {
   owner: true, sessions: true, replySessions: true, grants: true,
   allowControl: true, verifyStop: true, logDirectory: true, peerTurns: true, peerExecution: true, relayManagement: true,
   acpIsolationVerified: true, workspaces: true, workspaceCatalog: true, publisher: true,
-  manageRestrictions: true, interactionRules: true,
+  manageRestrictions: true, interactionRules: true, organization: true,
 };
 
 function sessionSet(input: unknown) {
@@ -99,12 +102,20 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       (options.manageRestrictions !== undefined && typeof options.manageRestrictions !== "function")) {
     throw new Error("invalid_configuration");
   }
-  const { directory, instances, communication, grants } = options;
+  const { directory, instances, grants } = options;
+  let { communication } = options;
   // Spreading null, false or [] would silently replace a malformed policy with
   // defaults. Check only the containers we merge. The host validates their contents.
   if (communication !== undefined && (communication === null || typeof communication !== "object" ||
       Array.isArray(communication) || (communication.clients !== undefined && !Array.isArray(communication.clients)))) {
     throw new Error("invalid_communication");
+  }
+  // One source per grant. An organization supplies discover and send paths only, so it replaces hand-written rules
+  // and never merges with them. Execution grants and the relay limit stay with peerExecution and peerTurns.
+  // The desktop relay manager is a separate path that is not wired to organizations, so the two are refused together.
+  const organization = options.organization === undefined ? undefined : parseOrganization(options.organization);
+  if (organization && (communication?.rules !== undefined || options.relayManagement !== undefined)) {
+    throw new Error("invalid_configuration");
   }
   mkdirSync(directory, { mode: 0o700, recursive: true });
   const stat = lstatSync(directory);
@@ -130,6 +141,7 @@ export async function startProduct(options: Options, emit: (event: object) => vo
   const store = new ProductStore(join(directory, "product.sqlite3"),
     options.owner === undefined ? undefined : text.parse(options.owner), "startup");
   const owner = store.owner, token = randomUUID();
+  if (organization) communication = { ...communication, rules: organizationRules(organization, owner) };
   const permitted = (id: string) => !scope || scope.has(id);
   const cleanup: Array<() => unknown> = [() => store.close(), () => activity?.close()];
   let closing = false;
@@ -248,6 +260,7 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       const queue = chat.queueStatus(row,workspaceError);
       const blocked = autonomous || (queue.can_queue && queue.queue_by_default) ? policy.sendBlock(row) : execution;
       return { ...known.get(peer)!, session_id: peer, name: title ?? peer, agent, starred: stars.has(peer),
+        ...placement(organization, peer),
         connected, joined, receiving, state, error: error ?? null, can_send: !blocked, blocked,
         user_delivery_allowed: !policy.storageBlock(row), notifications_allowed: joined && policy.notificationsAllowed(peer),
         ...queue, ...(autonomous && { publisher }), execution_blocked: execution, can_wake, preparing: scheduler.preparing(peer),
@@ -348,6 +361,8 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       switch (op.action) {
         case "contacts":
           return { contacts: app.list().filter(row => known.has(row.session_id)).map(contact), profiles,
+            ...(organization && { organization: { template: organization.template,
+              nodes: visibleNodes(organization, !!scope, visible) } }),
             ...(scope ? {} : { policy: { ...relayStatus(), interaction:rules.settings,
               reply_restricted: !!replySessions || !!grants, actions_restricted: !!grants,
               sharing_configured: [...directoryOptions.defaults.keys()] } }) };

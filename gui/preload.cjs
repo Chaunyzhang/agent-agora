@@ -51,4 +51,5 @@ contextBridge.exposeInMainWorld("hubdek", {
   localStart: version => ipcRenderer.invoke("local-start", version),
   readAppearance: () => appearance("appearance-read"),
   saveAppearance: value => appearance("appearance-save", value),
+  pickBackground: () => appearance("appearance-background"),
 });

@@ -36,19 +36,29 @@ import {
 import {
   appearanceLabels,
   appearanceTestIds,
+  backgroundOptions,
   effectOptions,
   layoutOptions,
   optionTestId,
+  paletteLabel,
+  paletteOptions,
   performanceOptions,
+  shellOptions,
   themeOptions,
+  viewLabel,
 } from '../src/appearance/options.ts';
 import { effectHex, effectPalette, hexToRgb } from '../src/appearance/themes/palette.ts';
+import { backgrounds, densities, idPattern, palettes, shells, skins } from '../src/appearance/registry.ts';
 import {
+  backgroundNames,
   defaultAppearance,
   effectChoices,
   layoutNames,
   normalizeAppearance,
+  paletteNames,
   performanceChoices,
+  sameAppearance,
+  shellNames,
   themeNames,
 } from '../src/appearance/types.ts';
 
@@ -1198,20 +1208,34 @@ test('公共入口：导出约定的名字，并按依赖顺序载入全部全�
   assert.deepEqual(loaded, [
     './themes/light.css',
     './themes/dark.css',
-    './themes/base.css',
-    './themes/surfaces.css',
-    './themes/navigation.css',
-    './themes/directory.css',
-    './themes/chat.css',
-    './themes/panels.css',
+    './themes/sand.css',
+    './themes/palettes/mist.css',
+    './themes/backgrounds.css',
+    './views/base.css',
+    './views/surfaces.css',
+    './views/navigation.css',
+    './views/directory.css',
+    './views/chat.css',
+    './views/panels.css',
     './layouts/density.css',
     './layouts/shell.css',
+    './layouts/shells/classic.css',
+    './layouts/shells/side-right.css',
+    './layouts/shells/top-nav.css',
+    './layouts/shells/collapsible.css',
   ]);
   const globalSheets = sheets
     .filter((path) => !path.endsWith('.module.css'))
     .map((path) => `./${path}`)
     .sort();
   assert.deepEqual([...loaded].sort(), globalSheets, '每个全局样式文件都要从入口载入');
+  for (const skin of skins) {
+    assert.ok(loaded.includes(`./themes/${skin.id}.css`), `登记的皮肤 ${skin.id} 要从入口载入`);
+  }
+  for (const shell of shells) {
+    const index = loaded.indexOf(`./layouts/shells/${shell.id}.css`);
+    assert.ok(index > loaded.indexOf('./layouts/shell.css'), `登记的骨架 ${shell.id} 要在共用结构之后载入`);
+  }
 
   const effect = read('effects/StatusEffect.tsx');
   assert.match(effect, /active: boolean;/);
@@ -1253,14 +1277,15 @@ function blockAfter(source: string, selector: string): string {
   return source.slice(open + 1, close);
 }
 
-test('主题：浅色与深色定义同一组语义变量，取值确有区别', () => {
-  const light = sheet('themes/light.css');
-  const dark = sheet('themes/dark.css');
-  const lightNames = definedIn(light).sort();
-  const darkNames = definedIn(dark).sort();
-  assert.deepEqual(darkNames, lightNames, '两套主题的变量必须逐项对应');
-  assert.equal(new Set(lightNames).size, lightNames.length, '同一主题内变量不得重复定义');
-  assert.ok(lightNames.length >= 28);
+// 原检查点名浅色与深色。改为对登记清单里的每套皮肤运行同样的检查，浅色与深色仍逐项覆盖，标准不变。
+test('主题：登记的每套皮肤定义同一组语义变量，取值确有区别', () => {
+  assert.deepEqual(themeNames.slice(0, 2), ['light', 'dark'], '官方的浅色与深色保留在清单中');
+  assert.equal(themeNames[0], defaultAppearance.theme, '清单第一项是默认皮肤');
+  assert.equal(new Set(themeNames).size, themeNames.length, '皮肤编号不得重复');
+  const [first] = skins;
+  const base = sheet(`themes/${first.id}.css`);
+  const baseNames = definedIn(base).sort();
+  assert.ok(baseNames.length >= 28);
 
   const required = [
     '--ink',
@@ -1281,15 +1306,33 @@ test('主题：浅色与深色定义同一组语义变量，取值确有区别',
     '--warning',
     '--danger',
   ];
-  for (const name of required) assert.ok(lightNames.includes(name), `缺少 ${name}`);
-  for (const name of ['--paper', '--raised', '--ink', '--accent', '--line', '--warning', '--danger']) {
-    assert.notEqual(valueOf(light, name), valueOf(dark, name), `${name} 在两套主题下应不同`);
+  for (const skin of skins) {
+    assert.match(skin.id, idPattern);
+    const source = sheet(`themes/${skin.id}.css`);
+    const names = definedIn(source).sort();
+    assert.deepEqual(names, baseNames, `${skin.id} 的变量必须与 ${first.id} 逐项对应`);
+    assert.equal(new Set(names).size, names.length, `${skin.id} 内变量不得重复定义`);
+    for (const name of required) assert.ok(names.includes(name), `${skin.id} 缺少 ${name}`);
+    assert.match(source, new RegExp(`color-scheme:\\s*${skin.scheme};`));
+    if (skin.id === first.id) {
+      assert.match(source, new RegExp(`:root,\\s*body\\[data-theme='${skin.id}'\\]\\s*\\{`), '没有主题标记时用默认皮肤');
+    } else {
+      assert.match(source, new RegExp(`^\\s*body\\[data-theme='${skin.id}'\\]\\s*\\{`, 'm'), `${skin.id} 只由 body 上的标记启用`);
+      assert.doesNotMatch(source, /:root/, `${skin.id} 不得覆盖默认皮肤`);
+    }
   }
-
-  assert.match(light, /color-scheme:\s*light;/);
-  assert.match(dark, /color-scheme:\s*dark;/);
-  assert.match(light, /:root,\s*body\[data-theme='light'\]\s*\{/, '没有主题标记时用浅色');
-  assert.match(dark, /^\s*body\[data-theme='dark'\]\s*\{/, '深色只由 body 上的标记启用');
+  for (const one of skins) {
+    for (const two of skins) {
+      if (one.id >= two.id) continue;
+      const left = sheet(`themes/${one.id}.css`);
+      const right = sheet(`themes/${two.id}.css`);
+      assert.ok(baseNames.some((name) => valueOf(left, name) !== valueOf(right, name)), `${one.id} 与 ${two.id} 不得完全相同`);
+      if (one.scheme === two.scheme) continue;
+      for (const name of ['--paper', '--raised', '--ink', '--accent', '--line', '--warning', '--danger']) {
+        assert.notEqual(valueOf(left, name), valueOf(right, name), `${name} 在 ${one.id} 与 ${two.id} 下应不同`);
+      }
+    }
+  }
 });
 
 test('主题：交给绘制模块的颜色与样式变量一致', () => {
@@ -1303,6 +1346,7 @@ test('主题：交给绘制模块的颜色与样式变量一致', () => {
       assert.ok(channel >= 0 && channel <= 1);
     }
   }
+  assert.deepEqual(Object.keys(effectPalette).sort(), [...themeNames].sort(), '每套皮肤都有绘制颜色');
   assert.notDeepEqual(effectPalette.light, effectPalette.dark);
   assert.deepEqual(hexToRgb('#ff0080'), [1, 0, 128 / 255]);
   assert.deepEqual(hexToRgb('不是颜色'), [0, 0, 0]);
@@ -1318,7 +1362,8 @@ test('主题：样式引用的变量都有定义，颜色只来自变量，不�
     for (const name of usedIn(source)) {
       assert.ok(defined.has(name) || runtime.has(name), `${path} 引用了未定义的 ${name}`);
     }
-    if (path === 'themes/light.css' || path === 'themes/dark.css') continue;
+    // 皮肤和单页配色是颜色的来源，各有自己的检查。
+    if (themeNames.some((theme) => path === `themes/${theme}.css`) || path.startsWith('themes/palettes/')) continue;
     assert.doesNotMatch(source, /#[0-9a-f]{3,8}\b/i, `${path} 不得写死颜色`);
     assert.doesNotMatch(source, /\b(?:rgba?|hsla?)\(/, `${path} 不得写死颜色`);
     const ids = [...source.matchAll(/#[a-z][\w-]*/gi)].map((match) => match[0]);
@@ -1330,8 +1375,43 @@ test('主题：样式引用的变量都有定义，颜色只来自变量，不�
   }
 });
 
+test('单页配色：每组按明暗各覆盖同一组底色变量，不改强调色和状态色，不依赖具体皮肤', () => {
+  assert.equal(paletteNames[0], 'skin', '清单第一项是跟随皮肤');
+  const skinNames = definedIn(sheet(`themes/${themeNames[0]}.css`));
+  const schemes = [...new Set(skins.map((skin) => skin.scheme))].sort();
+  const files = sheets.filter((path) => path.startsWith('themes/palettes/')).sort();
+  assert.deepEqual(files, palettes.slice(1).map((palette) => `themes/palettes/${palette.id}.css`).sort(), '每组配色一个文件');
+  for (const palette of palettes.slice(1)) {
+    assert.match(palette.id, idPattern);
+    const source = sheet(`themes/palettes/${palette.id}.css`);
+    const blocks = schemes.map((scheme) => blockAfter(source, `body[data-palette='${palette.id}'][data-scheme='${scheme}']`));
+    const names = definedIn(blocks[0] ?? '').sort();
+    assert.ok(names.length >= 3, `${palette.id} 至少覆盖三个变量`);
+    for (const block of blocks) assert.deepEqual(definedIn(block).sort(), names, `${palette.id} 各明暗覆盖同一组变量`);
+    for (const name of names) {
+      assert.ok(skinNames.includes(name), `${palette.id} 只能覆盖皮肤已有的变量 ${name}`);
+      assert.doesNotMatch(name, /^--(?:accent|on-accent|focus|green|gold|warning|danger)/, `${palette.id} 不改强调色和状态色 ${name}`);
+    }
+    assert.doesNotMatch(source, /data-theme|data-entry/, `${palette.id} 不依赖具体皮肤或页面`);
+  }
+});
+
+test('聊天背景：底纹只取皮肤变量，纯色不设底纹，历史区读取底纹变量并有回退', () => {
+  assert.equal(backgroundNames[0], 'plain');
+  const source = sheet('themes/backgrounds.css');
+  assert.doesNotMatch(source, /data-background='plain'/);
+  for (const background of backgrounds.slice(1)) {
+    assert.match(background.id, idPattern);
+    const block = blockAfter(source, `body[data-background='${background.id}']`);
+    assert.deepEqual(definedIn(block).sort(), ['--chat-pattern', '--chat-pattern-size'], `${background.id} 给出底纹和尺寸`);
+  }
+  const chat = sheet('views/chat.css');
+  assert.match(chat, /background-image:\s*var\(--chat-pattern, none\);/);
+  assert.match(chat, /background-size:\s*var\(--chat-pattern-size, auto\);/);
+});
+
 test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变量上色', () => {
-  const base = sheet('themes/base.css');
+  const base = sheet('views/base.css');
   assert.match(base, /body\s*\{[^}]*color:\s*var\(--ink\)[^}]*background:\s*var\(--paper\)/);
   assert.match(base, /button\.primary\s*\{[^}]*var\(--on-accent\)[^}]*var\(--accent-solid\)/);
   assert.match(base, /select option\s*\{[^}]*var\(--raised\)/);
@@ -1339,7 +1419,7 @@ test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变�
   assert.match(base, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\)/);
   assert.match(base, /\.search:focus-within\s*\{[^}]*var\(--focus\)/);
 
-  const surfaces = sheet('themes/surfaces.css');
+  const surfaces = sheet('views/surfaces.css');
   assert.match(surfaces, /dialog[^{]*\{[^}]*background:\s*var\(--raised\)/);
   assert.match(surfaces, /dialog::backdrop\s*\{[^}]*var\(--backdrop\)/);
   assert.match(surfaces, /dialog input,\s*dialog select\s*\{[^}]*var\(--line-strong\)/);
@@ -1348,17 +1428,24 @@ test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变�
   assert.match(surfaces, /\.notice\s*\{[^}]*color:\s*var\(--danger\)/);
 
   // 换主题不得隐藏警告与禁止状态：两种颜色都有定义，且仍被使用。
-  const chat = sheet('themes/chat.css');
+  const chat = sheet('views/chat.css');
   assert.match(chat, /\.send-status\[data-warning\]\s*\{[^}]*var\(--warning\)/);
   assert.match(chat, /:has\(textarea:disabled\)\s*\{[^}]*var\(--pale\)/);
   assert.match(chat, /:focus-within\s*\{[^}]*var\(--focus\)/);
 });
 
-test('布局：标准与紧凑定义同一组尺寸变量，紧凑确实更密', () => {
+// 原检查点名标准与紧凑。变量对应关系改为对清单里的每种疏密运行，紧凑更密和标准尺寸的检查保持原样。
+test('布局：登记的每种疏密定义同一组尺寸变量，紧凑确实更密', () => {
   const density = sheet('layouts/density.css');
+  assert.deepEqual(layoutNames.slice(0, 2), ['standard', 'compact'], '官方的标准与紧凑保留在清单中');
+  assert.equal(layoutNames[0], defaultAppearance.layout, '清单第一项是默认疏密');
   const standard = blockAfter(density, "body[data-layout='standard']");
   const compact = blockAfter(density, "body[data-layout='compact']");
-  assert.deepEqual(definedIn(compact).sort(), definedIn(standard).sort());
+  for (const entry of densities) {
+    assert.match(entry.id, idPattern);
+    const block = blockAfter(density, `body[data-layout='${entry.id}']`);
+    assert.deepEqual(definedIn(block).sort(), definedIn(standard).sort(), `${entry.id} 的尺寸变量必须与标准逐项对应`);
+  }
   assert.ok(definedIn(standard).length >= 15);
   assert.match(density, /:root,\s*body\[data-layout='standard'\]\s*\{/, '没有布局标记时用标准布局');
 
@@ -1389,34 +1476,91 @@ test('布局：标准与紧凑定义同一组尺寸变量，紧凑确实更密',
   assert.doesNotMatch(density, /color|background|display/, '密度文件只放尺寸');
 });
 
+// 原检查锁定 shell.css 里的三栏与窄窗结构。三栏现在是登记的骨架之一，放在 layouts/shells/classic.css；
+// 窄窗判断从「页面里有没有未隐藏的对话」改为读 body 上的 data-chat，按入口编号的判断改为读 data-opens。
+// 下面对三栏保留原有的每一项检查，再对每种登记的骨架运行同样的结构检查。
+function shellSheet(id: string): string {
+  return sheet(`layouts/shells/${id}.css`);
+}
+
+function scopeOf(id: string): string {
+  return id === defaultAppearance.shell
+    ? "body:where(:not([data-shell]), [data-shell='classic'])"
+    : `body[data-shell='${id}']`;
+}
+
 test('布局：保留三栏与窄窗结构，入口只看 body 上的标记', () => {
-  const shell = sheet('layouts/shell.css');
+  const shell = shellSheet('classic');
   assert.match(shell, /grid-template-areas:\s*'nav side content';/);
   assert.match(
     shell,
     /grid-template-columns:\s*var\(--rail-width\) var\(--sidebar\) minmax\(0, 1fr\);/,
   );
+  const base = sheet('layouts/shell.css');
   for (const area of ['nav', 'side', 'content']) {
-    assert.match(shell, new RegExp(`grid-area:\\s*${area};`));
+    assert.match(base, new RegExp(`grid-area:\\s*${area};`));
   }
-  assert.match(shell, /#root/, '网格挂在 React 挂载点一侧');
-  assert.match(shell, /body\[data-entry='contacts'\]\s*\{\s*--sidebar:/);
-  assert.match(shell, /body\[data-entry='messages'\] \.back\s*\{\s*display:\s*none;/);
+  assert.match(base, /#root/, '网格挂在 React 挂载点一侧');
+  const density = sheet('layouts/density.css');
+  assert.match(density, /body\[data-entry='contacts'\]\s*\{\s*--sidebar:/, '侧栏宽度按页面登记');
+  assert.match(shell, /&\[data-opens='side'\] \.back\s*\{\s*display:\s*none;/);
 
   const medium = shell.indexOf('@media (max-width: 900px)');
   const narrow = shell.indexOf('@media (max-width: 680px)');
-  const tiny = shell.indexOf('@media (max-width: 390px)');
-  assert.ok(medium > 0 && narrow > medium && tiny > narrow, '三档断点按从宽到窄排列');
-  const narrowRules = shell.slice(narrow, tiny);
+  assert.ok(medium > 0 && narrow > medium, '断点按从宽到窄排列');
+  const narrowRules = shell.slice(narrow);
   assert.match(narrowRules, /'nav side'\s*'nav content'/);
   assert.match(narrowRules, /grid-template-rows:\s*auto 1fr;/);
-  assert.match(narrowRules, /body\[data-entry='messages'\]:not\(:has\(/, '没有打开对话时列表占满');
-  assert.match(narrowRules, /> aside\s*\{\s*display:\s*none;/, '打开对话后让出侧栏');
+  assert.match(narrowRules, /&\[data-opens='side'\]:not\(\[data-chat='open'\]\)[^{]*> main\s*\{\s*display:\s*none;/, '没有打开对话时列表占满');
+  assert.match(narrowRules, /&\[data-chat='open'\][^{]*> aside\s*\{\s*display:\s*none;/, '打开对话后让出侧栏');
   assert.match(narrowRules, /\.back\s*\{\s*display:\s*inline-flex;/);
 
-  for (const path of sheets.filter((item) => item.startsWith('themes/'))) {
+  for (const path of sheets.filter((item) => item.startsWith('themes/') || item.startsWith('views/'))) {
     assert.doesNotMatch(sheet(path), /grid-template-areas/, `${path} 不得改动页面网格`);
   }
+  assert.doesNotMatch(base, /grid-template-areas/, '共用结构不决定区域排列');
+});
+
+test('布局：每种登记的骨架只在自己的标记下生效，三档宽度都有排法，只读结构标记', () => {
+  assert.equal(shellNames[0], defaultAppearance.shell, '清单第一项是默认骨架');
+  const files = sheets.filter((path) => path.startsWith('layouts/shells/')).sort();
+  assert.deepEqual(files, shells.map((shell) => `layouts/shells/${shell.id}.css`).sort(), '每种骨架一个文件');
+  for (const { id } of shells) {
+    assert.match(id, idPattern);
+    const source = withoutComments(shellSheet(id)).trim();
+    const scope = scopeOf(id);
+    assert.ok(source.startsWith(`${scope} {`), `${id} 的规则都要写在 ${scope} 之下`);
+    assert.ok(source.endsWith('}'));
+    // 顶层只有一条规则：作用域选择器后的花括号在文件末尾闭合。
+    let depth = 0;
+    let closedAt = -1;
+    for (let index = 0; index < source.length; index += 1) {
+      if (source[index] === '{') depth += 1;
+      if (source[index] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closedAt = index;
+          break;
+        }
+      }
+    }
+    assert.equal(closedAt, source.length - 1, `${id} 不得有作用域之外的规则`);
+
+    assert.match(source, /grid-template-areas:/, `${id} 要排列三个区域`);
+    for (const area of ['nav', 'side', 'content']) {
+      assert.match(source, new RegExp(`grid-template-areas:[^;]*\\b${area}\\b`), `${id} 缺少 ${area} 区域`);
+    }
+    const narrow = source.indexOf('@media (max-width: 680px)');
+    assert.ok(source.indexOf('@media (max-width: 900px)') > 0 && narrow > 0, `${id} 要有中等和窄窗两档`);
+    const narrowRules = source.slice(narrow);
+    assert.match(narrowRules, /\[data-chat='open'\][^{]*> aside\s*\{\s*display:\s*none;/, `${id} 窄窗打开对话后让出侧栏`);
+    assert.match(narrowRules, /:not\(\[data-chat='open'\]\)[^{]*> main\s*\{\s*display:\s*none;/, `${id} 窄窗没有对话时列表占满`);
+    assert.match(narrowRules, /\.back\s*\{\s*display:\s*inline-flex;/, `${id} 窄窗打开对话后可以返回`);
+    assert.doesNotMatch(source, /data-entry/, `${id} 不按页面编号判断`);
+    assert.doesNotMatch(source, /:has\(:is\(\.chat|\[role='log'\]/, `${id} 不从组件结构推断对话是否打开`);
+    assert.doesNotMatch(source, /\b(?:color|background)\s*:/, `${id} 只管排列，不上色`);
+  }
+  assert.doesNotMatch(sheet('layouts/shell.css'), /data-entry|data-shell/, '共用结构不按页面或骨架判断');
 });
 
 test('装饰样式：不抢指针，按 active 占位，节能与减少动态效果时没有动画', () => {
@@ -1447,11 +1591,28 @@ test('偏好：默认保留纯 CSS 界面，来源不可信的取值逐项回到
     layout: 'standard',
     effect: 'css',
     performance: 'auto',
+    shell: 'classic',
+    background: 'plain',
+    pages: {},
   });
   assert.ok(Object.isFrozen(defaultAppearance));
+  assert.ok(Object.isFrozen(defaultAppearance.pages));
+  for (const [names, chosen] of [
+    [themeNames, defaultAppearance.theme],
+    [layoutNames, defaultAppearance.layout],
+    [shellNames, defaultAppearance.shell],
+    [backgroundNames, defaultAppearance.background],
+  ] as const) {
+    assert.equal(names[0], chosen, '每个清单的第一项是默认值');
+    for (const name of names) assert.match(name, idPattern);
+  }
+  assert.ok(paletteNames.includes('skin'), '单页配色可以选择跟随皮肤');
 
-  for (const broken of [null, undefined, 'dark', 42, [], {}]) {
-    assert.deepEqual(normalizeAppearance(broken), defaultAppearance);
+  for (const broken of [null, 'dark', 42, []]) {
+    assert.deepEqual(normalizeAppearance(broken), { appearance: defaultAppearance, unrecognized: true });
+  }
+  for (const empty of [undefined, {}]) {
+    assert.deepEqual(normalizeAppearance(empty), { appearance: defaultAppearance, unrecognized: false }, '从未保存过不提示');
   }
   assert.deepEqual(
     normalizeAppearance({
@@ -1462,16 +1623,92 @@ test('偏好：默认保留纯 CSS 界面，来源不可信的取值逐项回到
       script: 'alert(1)',
       path: '/etc/passwd',
     }),
-    { theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' },
-    '只保留四个合法字段',
+    {
+      appearance: { ...defaultAppearance, theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' },
+      unrecognized: true,
+    },
+    '只保留合法字段',
   );
-  assert.deepEqual(normalizeAppearance({ theme: 'neon', effect: 'canvas', performance: 3 }), {
-    theme: 'light',
-    layout: 'standard',
-    effect: 'canvas',
-    performance: 'auto',
+  // 旧版只存四项。四项都认识时全部采用，缺的项用默认值，不提示。
+  assert.deepEqual(normalizeAppearance({ theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' }), {
+    appearance: { ...defaultAppearance, theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' },
+    unrecognized: false,
   });
-  assert.notEqual(normalizeAppearance(null), defaultAppearance, '每次返回新的对象');
+  assert.deepEqual(normalizeAppearance({ theme: 'neon', effect: 'canvas', performance: 3 }), {
+    appearance: { ...defaultAppearance, effect: 'canvas' },
+    unrecognized: true,
+  });
+  // 格式合规但未登记的编号只让这一项回到默认，其他项照常采用。
+  for (const [field, unknown] of [
+    ['theme', 'system'],
+    ['layout', 'wide'],
+    ['effect', 'webgl2'],
+    ['effect', 'canvas2d'],
+    ['performance', 'max'],
+    ['shell', 'floating'],
+    ['background', 'stars'],
+  ] as const) {
+    const chosen = { theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco', [field]: unknown };
+    const { appearance, unrecognized } = normalizeAppearance(chosen);
+    assert.equal(unrecognized, true);
+    assert.equal(appearance[field], defaultAppearance[field], `${field} 回到默认`);
+    for (const other of ['theme', 'layout', 'effect', 'performance'] as const) {
+      if (other !== field) assert.equal(appearance[other], chosen[other], `${field} 不认识时 ${other} 不受影响`);
+    }
+  }
+
+  // 按页面的选择：只采用页面清单里登记的页面和视图，配色只认登记的配色。
+  const catalog = { contacts: ['list', 'cards'], messages: ['list'] };
+  const pages = {
+    contacts: { view: 'cards', palette: 'skin' },
+    messages: { view: 'grid', palette: 'skin' },
+    stats: { view: 'list', palette: 'skin' },
+  };
+  assert.deepEqual(normalizeAppearance({ theme: 'dark', pages }, catalog), {
+    appearance: {
+      ...defaultAppearance,
+      theme: 'dark',
+      pages: { contacts: { view: 'cards', palette: 'skin' }, messages: { view: 'list', palette: 'skin' } },
+    },
+    unrecognized: true,
+  });
+  assert.deepEqual(
+    normalizeAppearance({ pages: { contacts: { view: 'cards', palette: 'neon' } } }, catalog).appearance.pages,
+    { contacts: { view: 'cards', palette: 'skin' } },
+    '配色不认识时只换掉配色',
+  );
+  assert.equal(normalizeAppearance({ pages: { contacts: { view: 'cards', palette: 'skin' } } }, catalog).unrecognized, false);
+  assert.equal(normalizeAppearance({ pages: { contacts: { view: 'cards', palette: 'skin' } } }).unrecognized, true, '页面没有登记时不采用');
+  assert.equal(normalizeAppearance({ pages: { toString: { view: 'list', palette: 'skin' } } }, catalog).unrecognized, true);
+  assert.equal(normalizeAppearance({ pages: [] }, catalog).unrecognized, true);
+  // 主进程逐项恢复后交来的半页记录：缺的一项退回该页默认，留下的一项照常采用，并提示。其他页面和全局项不变。
+  const partial = (look: object) => normalizeAppearance({ theme: 'dark', pages: {
+    contacts: look, messages: { view: 'list', palette: 'mist' } } }, { ...catalog, contacts: ['list', 'cards', 'tree'] });
+  assert.deepEqual(partial({ view: 'tree' }), {
+    appearance: { ...defaultAppearance, theme: 'dark',
+      pages: { contacts: { view: 'tree', palette: 'skin' }, messages: { view: 'list', palette: 'mist' } } },
+    unrecognized: true,
+  });
+  assert.deepEqual(partial({ palette: 'mist' }).appearance.pages,
+    { contacts: { view: 'list', palette: 'mist' }, messages: { view: 'list', palette: 'mist' } });
+  assert.equal(partial({ palette: 'mist' }).unrecognized, true);
+  // 格式合规但未登记的视图或配色：只换掉那一项。
+  assert.deepEqual(partial({ view: 'grid', palette: 'mist' }).appearance.pages.contacts, { view: 'list', palette: 'mist' });
+  assert.deepEqual(partial({ view: 'tree', palette: 'ocean' }).appearance.pages.contacts, { view: 'tree', palette: 'skin' });
+
+  // 用户自己的背景图片按编号保存，编号格式不符时退回纯色。
+  assert.deepEqual(normalizeAppearance({ background: 'image-0123456789abcdef' }), {
+    appearance: { ...defaultAppearance, background: 'image-0123456789abcdef' },
+    unrecognized: false,
+  });
+  for (const broken of ['image-', 'image-xyz', 'image-0123456789ABCDEF', 'image-0123456789abcdef0']) {
+    assert.deepEqual(normalizeAppearance({ background: broken }), { appearance: defaultAppearance, unrecognized: true });
+  }
+
+  assert.notEqual(normalizeAppearance(null).appearance, defaultAppearance, '每次返回新的对象');
+  assert.ok(sameAppearance(normalizeAppearance({ pages }, catalog).appearance, normalizeAppearance({ pages }, catalog).appearance));
+  assert.ok(!sameAppearance(defaultAppearance, { ...defaultAppearance, pages: { contacts: { view: 'list', palette: 'skin' } } }));
+  assert.ok(!sameAppearance(defaultAppearance, { ...defaultAppearance, shell: 'classic', background: 'plain', theme: 'dark' }));
 });
 
 test('计划：明确选择只用所选方式，自动选择才有候选链，静止时不给候选', () => {
@@ -1650,6 +1887,11 @@ function assertOptions(
 test('设置：文案为中文并覆盖全部取值，控件带可测试标签且可用键盘操作', () => {
   assertOptions(themeOptions, themeNames);
   assertOptions(layoutOptions, layoutNames);
+  assertOptions(shellOptions, shellNames);
+  assertOptions(paletteOptions, paletteNames);
+  assertOptions(backgroundOptions, backgroundNames);
+  assert.equal(paletteLabel('消息'), '消息页配色');
+  assert.equal(viewLabel('通讯录'), '通讯录页视图');
   assertOptions(effectOptions, effectChoices);
   assertOptions(performanceOptions, performanceChoices);
   for (const label of Object.values(appearanceLabels)) assert.match(label, /^[一-鿿]+$/);
@@ -1660,19 +1902,20 @@ test('设置：文案为中文并覆盖全部取值，控件带可测试标签�
   assert.equal(optionTestId('layout', 'compact'), 'appearance-layout-compact');
 
   const component = read('AppearanceSettings.tsx');
-  for (const key of ['root', 'theme', 'layout', 'effect', 'performance', 'effectStatus']) {
+  for (const key of ['root', 'shell', 'theme', 'layout', 'view', 'palette', 'background', 'pickImage', 'effect', 'performance', 'effectStatus']) {
     assert.ok(component.includes(`data-testid={appearanceTestIds.${key}}`), `缺少 ${key} 的测试标签`);
   }
   assert.ok(component.includes("data-testid={optionTestId('theme', option.value)}"));
   assert.ok(component.includes("data-testid={optionTestId('layout', option.value)}"));
 
-  // 主题与布局是原生按钮，效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
-  assert.equal(component.match(/<button\b/g)?.length, 2);
-  assert.equal(component.match(/type="button"/g)?.length, 2);
+  // 皮肤与疏密是原生按钮，结构、本页视图、本页配色、聊天背景、效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
+  // 第三个按钮是选择背景图片。
+  assert.equal(component.match(/<button\b/g)?.length, 3);
+  assert.equal(component.match(/type="button"/g)?.length, 3);
   assert.equal(component.match(/aria-pressed=/g)?.length, 2);
   assert.equal(component.match(/role="group"/g)?.length, 2);
-  assert.equal(component.match(/<select\b/g)?.length, 2);
-  assert.equal(component.match(/<label htmlFor=/g)?.length, 2);
+  assert.equal(component.match(/<select\b/g)?.length, 6);
+  assert.equal(component.match(/<label htmlFor=/g)?.length, 6);
   assert.match(component, /role="status"/, '实际采用的效果要有文字说明');
   assert.doesNotMatch(component, /tabIndex=\{-1\}|onKeyDown/, '不拦截键盘，也不把控件移出焦点顺序');
   assert.ok(read('effects/StatusEffect.tsx').includes('data-testid={appearanceTestIds.statusEffect}'));

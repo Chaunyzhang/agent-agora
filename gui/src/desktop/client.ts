@@ -2,8 +2,13 @@ import type { DesktopApi } from "./contract.ts";
 
 // app 只从这里取桌面接口和外观偏好的类型，不直接导入 contract。
 export type {
-  Appearance, AppearanceEffect, AppearanceLayout, AppearancePerformance, AppearanceTheme, DesktopApi,
+  Appearance, AppearanceId, AppearancePage, DesktopApi, StoredAppearance,
 } from "./contract.ts";
+
+/** 聊天背景图片的地址。主进程只按编号提供图片。 */
+export function backgroundSource(id: string): string {
+  return `hubdek-media://background/${encodeURIComponent(id)}`;
+}
 
 // 页面内唯一读取 window.hubdek 的位置。只在本模块声明这一项，其他文件的 window 上没有它。
 declare const window: { readonly hubdek?: DesktopApi };
@@ -54,7 +59,11 @@ export const desktop: DesktopApi = Object.freeze<DesktopApi>({
   localStart: async (...args) => bridge().localStart(...args),
 
   readAppearance: async () => bridge().readAppearance(),
-  // 主进程只认恰好四个字段的普通对象。这里按字段取值，调用方对象上的其他内容不出页面。
-  saveAppearance: async ({ theme, layout, effect, performance }) =>
-    bridge().saveAppearance({ theme, layout, effect, performance }),
+  // 主进程只认恰好这几个字段的普通对象。这里按字段取值，调用方对象上的其他内容不出页面。
+  saveAppearance: async ({ theme, layout, effect, performance, shell, background, pages }) =>
+    bridge().saveAppearance({
+      theme, layout, effect, performance, shell, background,
+      pages: Object.fromEntries(Object.entries(pages).map(([id, { view, palette }]) => [id, { view, palette }])),
+    }),
+  pickBackground: async () => bridge().pickBackground(),
 });

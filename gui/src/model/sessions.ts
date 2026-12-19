@@ -1,4 +1,4 @@
-import type { Contact, Cursor, DesktopApi, Message, ProductFrame, Profile, Turn } from "../desktop/contract.ts";
+import type { Contact, Cursor, DesktopApi, Message, OrganizationNode, ProductFrame, Profile, Turn } from "../desktop/contract.ts";
 import { createActivity, originalRequest } from "./activity.ts";
 import type { Activity } from "./activity.ts";
 import { failureCode } from "./failure.ts";
@@ -73,6 +73,8 @@ export interface SessionsData {
   readonly busy: Set<string>;
   readonly interrupts: Map<string, Interrupt>;
   profiles: Profile[];
+  /** 后台配置的组织部门。没有组织或平铺时为空。随联系人一起重新读取。 */
+  nodes: OrganizationNode[];
   chat: Chat | null;
   connection: Connection;
   error: string;
@@ -109,7 +111,7 @@ export function createSessions(api: DesktopApi, changed: () => void,
   const interrupts = new Map<string, Interrupt>();
   const cancellations = new Map<string, Cancellation>();
   const data: SessionsData = {
-    contacts, recent, drafts, busy, interrupts, profiles: [], chat: null, connection: "connecting", error: "",
+    contacts, recent, drafts, busy, interrupts, profiles: [], nodes: [], chat: null, connection: "connecting", error: "",
   };
   const activity = createActivity(api, data, changed);
   let sessionCursor: Cursor | undefined;
@@ -248,6 +250,7 @@ export function createSessions(api: DesktopApi, changed: () => void,
     contacts.clear();
     for (const item of directory.contacts) contact(item);
     data.profiles = directory.profiles;
+    data.nodes = directory.organization?.nodes ?? [];
     recent.clear();
     index.forEach((last, id) => recent.set(id, last));
     if (data.chat) await open(contacts.has(data.chat.id) ? data.chat.id : null);

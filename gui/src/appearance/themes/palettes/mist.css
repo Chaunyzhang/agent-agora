@@ -1,0 +1,21 @@
+/*
+ * 雾蓝单页配色。只覆盖底色、侧栏和分隔线，强调色和状态色仍取皮肤的值。
+ * 按皮肤的明暗各给一组，任何皮肤都能叠加。由 body 上的 data-palette 和 data-scheme 启用。
+ */
+body[data-palette='mist'][data-scheme='light'] {
+  --paper: #f6f9fd;
+  --pale: #edf2f9;
+  --hover: #edf2f9;
+  --rail: #e3ebf7;
+  --rail-hover: #d9e3f2;
+  --line: #dfe6f1;
+}
+
+body[data-palette='mist'][data-scheme='dark'] {
+  --paper: #141a24;
+  --pale: #1d2533;
+  --hover: #222b3b;
+  --rail: #0d121b;
+  --rail-hover: #18202d;
+  --line: #29324a;
+}

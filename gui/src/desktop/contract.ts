@@ -43,6 +43,10 @@ export interface Contact {
   can_join?: boolean;
   running_request_id?: string | null;
   interrupting_for?: string | null;
+  /** 所在部门。组织成员才有这一项，平铺时为 null。 */
+  node?: string | null;
+  /** 是部门负责人。 */
+  lead?: boolean;
 }
 
 export interface Profile {
@@ -56,10 +60,26 @@ export interface Policy {
   peer_turns?: number;
 }
 
+/** 组织里的一个部门。 */
+export interface OrganizationNode {
+  id: string;
+  name: string;
+  parent: string | null;
+  order: number;
+}
+
+/** 后台配置的组织。平铺时 nodes 为空。 */
+export interface Organization {
+  template: string;
+  nodes: OrganizationNode[];
+}
+
 export interface Directory {
   contacts: Contact[];
   profiles: Profile[];
   policy?: Policy | null;
+  /** 没有配置组织时不出现。 */
+  organization?: Organization;
 }
 
 export type TurnStatus =
@@ -407,17 +427,41 @@ export interface LocalHost {
 
 // ── 本机外观偏好 ───────────────────────────────────────────────────
 
-export type AppearanceTheme = "light" | "dark";
-export type AppearanceLayout = "standard" | "compact";
-export type AppearanceEffect = "css" | "canvas" | "webgl" | "auto";
-export type AppearancePerformance = "auto" | "eco" | "balanced" | "high";
+/**
+ * 外观选项的编号。小写字母开头，只含小写字母、数字和连字符，最长 32 个字符。
+ * 主进程只核对格式，是否认识这个编号由页面按登记清单判断。
+ */
+export type AppearanceId = string;
 
-/** 只保存这四项选择。不含路径、脚本、样式正文和产品权限字段。 */
+/** 单个页面的视图和配色。 */
+export interface AppearancePage {
+  view: AppearanceId;
+  palette: AppearanceId;
+}
+
+/** 只保存这些选择。不含路径、脚本、样式正文和产品权限字段。 */
 export interface Appearance {
-  theme: AppearanceTheme;
-  layout: AppearanceLayout;
-  effect: AppearanceEffect;
-  performance: AppearancePerformance;
+  /** 皮肤 */
+  theme: AppearanceId;
+  /** 疏密 */
+  layout: AppearanceId;
+  effect: AppearanceId;
+  performance: AppearanceId;
+  /** 骨架 */
+  shell: AppearanceId;
+  /** 聊天背景 */
+  background: AppearanceId;
+  /** 按页面编号保存，最多 32 页。 */
+  pages: Record<AppearanceId, AppearancePage>;
+}
+
+/**
+ * 读出的偏好。从未保存过的项不出现。
+ * 格式不符或不属于外观偏好的内容已被主进程丢弃，此时 dropped 为 true，其余各项照常给出。
+ */
+export interface StoredAppearance {
+  value: Partial<Appearance>;
+  dropped: boolean;
 }
 
 // ── 方法 ───────────────────────────────────────────────────────────
@@ -474,6 +518,8 @@ export interface DesktopApi {
   localStart(version: string): Promise<LocalHost>;
 
   // 本机外观偏好，不经过产品服务
-  readAppearance(): Promise<Appearance>;
+  readAppearance(): Promise<StoredAppearance>;
   saveAppearance(value: Appearance): Promise<Appearance>;
+  /** 打开系统文件窗口选聊天背景图片。返回图片编号；用户取消时返回 null。页面拿不到文件路径。 */
+  pickBackground(): Promise<AppearanceId | null>;
 }

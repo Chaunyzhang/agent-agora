@@ -1,5 +1,5 @@
-import type { Contact, WorkspaceState } from "../../model/index.ts";
-import { pick } from "./shared.ts";
+import type { Contact, WorkspaceState } from "../../desktop/contract.ts";
+import { lookup } from "./lookup.ts";
 
 const statuses = {
   ready: "可用", unavailable: "不可用，请检查目录和访问权限", changed: "已变化，请恢复原目录",
@@ -9,13 +9,13 @@ const statuses = {
 const sources = { private: "专用目录", default: "默认目录", catalog: "登记目录", unverified: "未核实" };
 
 /** 工作区状态的文案。不认识的状态一律待核实。 */
-export const workspaceStatus = (status: string | null | undefined): string => pick(statuses, status) || "待核实";
+export const workspaceStatus = (status: string | null | undefined): string => lookup(statuses, status) || "待核实";
 
 /** 详情里的工作区摘要。只列出当前可见、且已核实在同一目录的会话。 */
 export function workspaceSummary(area: WorkspaceState | null | undefined, id: string,
     contacts: ReadonlyMap<string, Contact>): string {
   if (!area) return "工作区暂无法核实";
-  const lines = [["工作区", pick(sources, area.source) || "来源未知", area.name, workspaceStatus(area.status)]
+  const lines = [["工作区", lookup(sources, area.source) || "来源未知", area.name, workspaceStatus(area.status)]
     .filter(Boolean).join(" · ")];
   if (area.status === "ready" && area.session_ids) {
     const shared = new Set(area.session_ids);
@@ -36,4 +36,4 @@ const problems = {
 };
 
 /** 登记目录未成或本窗口不能登记时的说明。没有对应文案时返回 undefined。 */
-export const workspaceProblem = (code: string | null | undefined): string | undefined => pick(problems, code);
+export const workspaceProblem = (code: string | null | undefined): string | undefined => lookup(problems, code);

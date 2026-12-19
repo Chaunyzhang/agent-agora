@@ -62,6 +62,35 @@
 - 未限定会话范围的 `contacts.policy.interaction` 返回上述处理选项，不暴露通知授权名单。`permissions` 返回 `relay_on`、`append_replies` 及 `busy_peer_wait_ms`，是否能触发还需核对动作、方向许可和剩余额度。
 - 联系人及 `permissions` 双端各自提供 `user_delivery_allowed` 和 `notifications_allowed`。前者核对用户去程权限和成员资格，后者核对会话对用户的独立通知规则、路径、成员资格及工具登记。实际动作仍需执行期核验。普通私聊看 `can_send`，后台代答资格看 `reply_allowed`。
 
+### 组织
+
+产品宿主通过 `organization` 提供组织，独立服务读取 `PRODUCT_ORGANIZATION` 中的同一个 JSON 对象。组织包含模板、部门树、成员和撤下的方向，启动时只翻译成通信规则里的发现路径和发送路径，与按同一张组织图手写的通信规则效果相同。省略时沿用原有配置。切换组织需重启后台，不写入数据库。
+
+```json
+{
+  "template": "hierarchy",
+  "nodes": [
+    { "id": "hq", "name": "总部" },
+    { "id": "eng", "name": "研发部", "parent": "hq", "order": 1 }
+  ],
+  "members": [
+    { "session_id": "A", "node": "hq", "lead": true },
+    { "session_id": "B", "node": "eng", "lead": true },
+    { "session_id": "C", "node": "eng" }
+  ],
+  "withhold": [
+    { "from": "C", "to": "B", "action": "discover" }
+  ]
+}
+```
+
+- `template` 为 `flat` 时成员两两互通，不能填部门、`node` 或 `lead`。为 `hierarchy` 时每位成员必须属于一个部门。同一部门内互通，上下级部门之间只由双方负责人相连。没有负责人的部门不与上下级相连。
+- 用户与每位成员双向可发、可见。能互通的方向同时获得发现和发送路径。`withhold` 逐条撤下某个方向的 `discover` 或 `send`，其余三项不变。只能撤下模板本来给出的方向，撤下不存在或重复的方向报 `invalid_organization`。组织之外的会话不在通信规则里，不能收发。
+- 组织不产生执行许可和接力额度。执行许可仍只由 `PRODUCT_PEER_EXECUTION`（内嵌用 `peerExecution`）提供，省略时任何方向都不能触发对方执行。接力上限仍只由 `PRODUCT_PEER_TURNS`（内嵌用 `peerTurns`）提供。两者可以与组织同时配置，各自校验，修改额度或成员归属都不会新增执行许可。例如两人都能互发，只有 A 能触发 B，就在组织之外只授权 `[{"from":"A","to":"B"}]`。
+- 部门编号只用字母数字开头及字母数字、点、横线、下划线，至多 64 字符。名称 1 至 64 字。编号重复、上级不存在或成环、成员重复或不符合模板都报 `invalid_organization` 并拒绝启动。
+- 组织与 `HUBDEK_COMMUNICATION.rules` 或桌面受管协作 `relayManagement` 同时提供时报 `invalid_configuration`，不合并。前者是同一项授权的第二个来源，后者尚未接入组织。`HUBDEK_COMMUNICATION.clients` 可以同时使用。动作授权不由组织翻译，仍由 `HUBDEK_ACTIONS` 单独配置。
+- `contacts` 返回 `organization: {template, nodes}`，`nodes` 每项含 `id, name, parent, order`，按上级和顺序排好。不限会话范围时返回全部部门。用 `PRODUCT_SESSIONS` 限定范围时只返回范围内联系人所在的部门及其上级，范围内没有联系人时为空数组，范围外部门的编号、名称和层级都不返回。组织成员的联系人带 `node` 和 `lead`，平铺时 `node` 为 null。没有组织时这些字段都不出现。
+
 ### 自主通信
 
 - 联系人和请求回执增加 `publisher:"agent"`。联系人 `reply_allowed` 为假，表示没有后台代答。`can_send` 只要求联系人可见、已加入通信且用户有去程权限。普通发送在空闲时执行，在 `can_queue:true` 且 `queue_by_default:true` 时默认排队。已加入且可处理的待机会话会按需连接。占用未知、忙碌且不能排队或明确禁止准备连接时，不能立即执行的消息只保存。选择仅保存时带上 `delivery_only:true` 固定意图，不能与唤醒、排队或读取目录并用。
@@ -127,7 +156,7 @@
 
 | action | 同一命令内的其他字段 | 返回 |
 |---|---|---|
-| `contacts` | 无 | `{contacts, profiles}`，每个 profile 含 `instance_id, agent` |
+| `contacts` | 无 | `{contacts, profiles}`，每个 profile 含 `instance_id, agent`。配置了组织时另含 `organization` |
 | `history` | `target`，可选 `cursor, limit, view` | `{contact_id, conversation_id, messages, next_cursor}` |
 | `recent` | 可选 `cursor, limit` | `{conversations, next_cursor}`，每项含 `contact_id, conversation_id, last`，last 为正式消息 |
 | `join`、`start`、`stop` | `session_id` | 操作后的联系人 |

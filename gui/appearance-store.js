@@ -3,32 +3,104 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
-const options = {
-  theme: ["light", "dark"],
-  layout: ["standard", "compact"],
-  effect: ["css", "canvas", "webgl", "auto"],
-  performance: ["auto", "eco", "balanced", "high"],
-};
-const fields = Object.keys(options);
-const defaults = { theme: "light", layout: "standard", effect: "css", performance: "auto" };
+// 主进程只核对结构和编号格式，不核对具体有哪些选项。是否认识某个编号由页面按登记清单判断，
+// 编号只用于在页面自带的选项中选择，这里不按它加载任何文件。
+const scalars = ["theme", "layout", "effect", "performance", "shell", "background"];
+const fields = [...scalars, "pages"];
+const version = 2;
+const maxPages = 32;
+const idPattern = /^[a-z][a-z0-9-]{0,31}$/;
 const file = "appearance.json";
 // 对外只给固定代码，不带系统错误原文或路径。
 const fail = code => new Error(code);
 
-// 只认恰好四个字段的普通对象。多余字段直接拒绝，不裁剪后保存。
-export function checkAppearance(input) {
-  if (input === null || typeof input !== "object" || Array.isArray(input)) throw fail("invalid_request");
+const isId = value => typeof value === "string" && idPattern.test(value);
+const plain = input => {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return false;
   const proto = Object.getPrototypeOf(input);
-  if (proto !== Object.prototype && proto !== null) throw fail("invalid_request");
-  if (Reflect.ownKeys(input).length !== fields.length) throw fail("invalid_request");
+  return proto === Object.prototype || proto === null;
+};
+// 只读自有的数据属性，不执行调用方的取值函数。
+const own = (input, key) => Object.getOwnPropertyDescriptor(input, key)?.value;
+
+// 单个页面的视图和配色，恰好两个字段。
+function checkPage(input) {
+  if (!plain(input) || Reflect.ownKeys(input).length !== 2) throw fail("invalid_request");
+  const view = own(input, "view");
+  const palette = own(input, "palette");
+  if (!isId(view) || !isId(palette)) throw fail("invalid_request");
+  return { view, palette };
+}
+
+function checkPages(input) {
+  if (!plain(input)) throw fail("invalid_request");
+  const keys = Reflect.ownKeys(input);
+  if (keys.length > maxPages) throw fail("invalid_request");
   const result = {};
-  for (const field of fields) {
-    // 只读自有的数据属性，不执行调用方的取值函数。
-    const slot = Object.getOwnPropertyDescriptor(input, field);
-    if (typeof slot?.value !== "string" || !options[field].includes(slot.value)) throw fail("invalid_request");
-    result[field] = slot.value;
+  for (const key of keys) {
+    if (!isId(key)) throw fail("invalid_request");
+    result[key] = checkPage(own(input, key));
   }
   return result;
+}
+
+// 只认恰好这几个字段的普通对象。多余字段直接拒绝，不裁剪后保存。
+export function checkAppearance(input) {
+  if (!plain(input) || Reflect.ownKeys(input).length !== fields.length) throw fail("invalid_request");
+  const result = {};
+  for (const field of scalars) {
+    const value = own(input, field);
+    if (!isId(value)) throw fail("invalid_request");
+    result[field] = value;
+  }
+  result.pages = checkPages(own(input, "pages"));
+  return result;
+}
+
+// 读取时一个页面的视图和配色各自核对：格式相符的一项照常交给页面，另一项损坏或多出字段只丢弃那一项并标出。
+// 两项都不可用时整页丢弃。写入仍由 checkPage 要求恰好两项。
+function readPage(input) {
+  if (!plain(input)) return { page: null, dropped: true };
+  const page = {};
+  let dropped = false;
+  for (const key of Reflect.ownKeys(input)) {
+    const value = own(input, key);
+    if ((key === "view" || key === "palette") && isId(value)) page[key] = value;
+    else dropped = true;
+  }
+  return Object.keys(page).length ? { page, dropped } : { page: null, dropped: true };
+}
+
+// 读取已存文件时逐项核对。格式不符或不属于外观偏好的内容丢弃并标出，其余各项照常交给页面。
+// 从未保存过的项不出现，由页面用默认值补齐。
+function readStored(input) {
+  if (!plain(input)) throw fail("appearance_unreadable");
+  const value = {};
+  let dropped = false;
+  for (const key of Reflect.ownKeys(input)) {
+    const item = own(input, key);
+    if (key === "version") {
+      if (!Number.isSafeInteger(item) || item < 1) dropped = true;
+    } else if (scalars.includes(key)) {
+      if (isId(item)) value[key] = item;
+      else dropped = true;
+    } else if (key === "pages" && plain(item)) {
+      const pages = {};
+      let count = 0;
+      for (const page of Reflect.ownKeys(item)) {
+        const read = isId(page) && count < maxPages ? readPage(own(item, page)) : { page: null, dropped: true };
+        if (read.dropped) dropped = true;
+        if (read.page) {
+          pages[page] = read.page;
+          count += 1;
+        }
+      }
+      value.pages = pages;
+    } else {
+      dropped = true;
+    }
+  }
+  return { value, dropped };
 }
 
 // directory 在每次读写时取值，由主进程提供 Electron 的 userData 目录。
@@ -53,13 +125,13 @@ export function appearanceStore(directory) {
       text = await readFile(join(home(), file), "utf8");
     } catch (error) {
       // 从未保存过属于正常情况。读取不创建目录或文件。
-      if (error?.code === "ENOENT") return { ...defaults };
+      if (error?.code === "ENOENT") return { value: {}, dropped: false };
       throw fail("appearance_unreadable");
     }
     try {
-      return checkAppearance(JSON.parse(text));
+      return readStored(JSON.parse(text));
     } catch {
-      // 损坏的文件原样保留，由页面回到默认值并提示，下次保存时整份替换。
+      // 整份无法解析的文件原样保留，由页面回到默认值并提示，下次保存时整份替换。
       throw fail("appearance_unreadable");
     }
   }
@@ -71,7 +143,7 @@ export function appearanceStore(directory) {
       await mkdir(folder, { recursive: true, mode: 0o700 });
       // 先写同目录的临时文件再改名。中途失败时上一份完整偏好仍在。
       draft = join(folder, `${file}.${randomUUID()}.tmp`);
-      await writeFile(draft, JSON.stringify(value) + "\n", { mode: 0o600, flag: "wx" });
+      await writeFile(draft, JSON.stringify({ version, ...value }) + "\n", { mode: 0o600, flag: "wx" });
       await rename(draft, join(folder, file));
     } catch {
       if (draft) await rm(draft, { force: true }).catch(() => {});

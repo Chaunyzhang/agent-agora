@@ -2,7 +2,8 @@ import { useCallback, useRef } from "react";
 import type { ReactElement, RefObject } from "react";
 import { hint, originalRequest } from "../../model/index.ts";
 import type { ActivityEntry, Contact, Message } from "../../model/index.ts";
-import { cancelAction, peerStamp, stampText } from "./receipt.ts";
+import { cancelAction, peerLabel, stampLabel } from "../../model/index.ts";
+import { timeLabel } from "../../ui/time.ts";
 import { OwnRow, PeerRow, PlainRow } from "./Rows.tsx";
 import { Scroller } from "./Scroller.tsx";
 import type { Sessions } from "./types.ts";
@@ -79,13 +80,14 @@ export function History({ sessions, item, online, layout, reveal }: HistoryProps
       const { peer } = message;
       if (peer) {
         const name = names.get(peer.direction === "outgoing" ? peer.to : peer.from) ?? "未知联系人";
-        rows.push(<PeerRow key={key} message={message} peer={peer} name={name} stamp={peerStamp(message, messages)}
+        rows.push(<PeerRow key={key} message={message} peer={peer} name={name} stamp={`${peerLabel(message, messages)} · ${timeLabel(message.created_at)}`}
           onFold={fold} />);
         continue;
       }
       // 只有本人原消息带请求号，才有处理经过和排队操作。
       const request = originalRequest(message);
-      const stamp = stampText(sessions, message, request);
+      const label = stampLabel(sessions, message, request);
+      const stamp = (label ? `${label}  ` : "") + timeLabel(message.created_at);
       if (request === undefined) rows.push(<PlainRow key={key} message={message} stamp={stamp} />);
       else {
         rows.push(<OwnRow key={key} message={message} stamp={stamp} running={sessions.interruptTarget(message)}

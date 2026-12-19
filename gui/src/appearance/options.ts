@@ -1,5 +1,15 @@
 /** 外观设置的中文文案与测试标签。不含 JSX，便于单独核对。 */
-import type { EffectChoice, LayoutName, PerformanceChoice, ThemeName } from './types.ts';
+import { backgrounds, densities, palettes, shells, skins } from './registry.ts';
+import type { RegistryEntry } from './registry.ts';
+import type {
+  BackgroundName,
+  EffectChoice,
+  LayoutName,
+  PaletteName,
+  PerformanceChoice,
+  ShellName,
+  ThemeName,
+} from './types.ts';
 
 export interface AppearanceOption<T extends string> {
   readonly value: T;
@@ -9,21 +19,32 @@ export interface AppearanceOption<T extends string> {
 
 export const appearanceLabels = {
   title: '外观',
-  theme: '主题',
-  layout: '布局',
+  shell: '结构',
+  theme: '皮肤',
+  layout: '疏密',
+  palette: '本页配色',
+  view: '本页视图',
+  background: '聊天背景',
+  image: '自己的图片',
+  pickImage: '选择图片',
   effect: '执行状态效果',
   performance: '性能偏好',
 } as const;
 
-export const themeOptions: readonly AppearanceOption<ThemeName>[] = [
-  { value: 'light', label: '浅色', hint: '明亮背景，适合白天使用。' },
-  { value: 'dark', label: '深色', hint: '深色背景，适合弱光环境。' },
-];
+/** 登记清单里的每一项都成为一个选项，顺序与清单一致。 */
+function optionsOf<T extends string>(entries: readonly (RegistryEntry & { readonly id: T })[]): readonly AppearanceOption<T>[] {
+  return entries.map(({ id, label, hint }) => ({ value: id, label, hint }));
+}
 
-export const layoutOptions: readonly AppearanceOption<LayoutName>[] = [
-  { value: 'standard', label: '标准', hint: '间距宽松，层次清楚。' },
-  { value: 'compact', label: '紧凑', hint: '收窄边栏和行高，同屏显示更多内容。' },
-];
+export const themeOptions: readonly AppearanceOption<ThemeName>[] = optionsOf(skins);
+
+export const layoutOptions: readonly AppearanceOption<LayoutName>[] = optionsOf(densities);
+
+export const shellOptions: readonly AppearanceOption<ShellName>[] = optionsOf(shells);
+
+export const paletteOptions: readonly AppearanceOption<PaletteName>[] = optionsOf(palettes);
+
+export const backgroundOptions: readonly AppearanceOption<BackgroundName>[] = optionsOf(backgrounds);
 
 export const effectOptions: readonly AppearanceOption<EffectChoice>[] = [
   { value: 'auto', label: '自动', hint: '按性能偏好和设备实测选择，无法绘制时逐级回退。' },
@@ -42,8 +63,13 @@ export const performanceOptions: readonly AppearanceOption<PerformanceChoice>[] 
 /** 供窗口测试定位控件的稳定标签。 */
 export const appearanceTestIds = {
   root: 'appearance-settings',
+  shell: 'appearance-shell',
   theme: 'appearance-theme',
   layout: 'appearance-layout',
+  palette: 'appearance-palette',
+  view: 'appearance-view',
+  background: 'appearance-background',
+  pickImage: 'appearance-pick-image',
   effect: 'appearance-effect',
   performance: 'appearance-performance',
   effectStatus: 'appearance-effect-status',
@@ -53,6 +79,19 @@ export const appearanceTestIds = {
 /** 主题与布局按钮的测试标签，例如 appearance-theme-dark。 */
 export function optionTestId(group: 'theme' | 'layout', value: string): string {
   return `${appearanceTestIds[group]}-${value}`;
+}
+
+/** 选了自己的图片时的说明。 */
+export const backgroundImageHint = '历史区下方显示你选的图片。';
+
+/** 本页配色的标签带上页面名称，例如「消息页配色」。 */
+export function paletteLabel(page: string): string {
+  return page ? `${page}页配色` : appearanceLabels.palette;
+}
+
+/** 本页视图的标签带上页面名称，例如「通讯录页视图」。 */
+export function viewLabel(page: string): string {
+  return page ? `${page}页视图` : appearanceLabels.view;
 }
 
 export function hintOf<T extends string>(options: readonly AppearanceOption<T>[], value: T): string {
