@@ -1204,12 +1204,12 @@ test('公共入口：导出约定的名字，并按依赖顺序载入全部全�
   assert.deepEqual(loaded, [
     './themes/light.css',
     './themes/dark.css',
-    './themes/base.css',
-    './themes/surfaces.css',
-    './themes/navigation.css',
-    './themes/directory.css',
-    './themes/chat.css',
-    './themes/panels.css',
+    './views/base.css',
+    './views/surfaces.css',
+    './views/navigation.css',
+    './views/directory.css',
+    './views/chat.css',
+    './views/panels.css',
     './layouts/density.css',
     './layouts/shell.css',
     './layouts/shells/classic.css',
@@ -1368,7 +1368,7 @@ test('主题：样式引用的变量都有定义，颜色只来自变量，不�
 });
 
 test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变量上色', () => {
-  const base = sheet('themes/base.css');
+  const base = sheet('views/base.css');
   assert.match(base, /body\s*\{[^}]*color:\s*var\(--ink\)[^}]*background:\s*var\(--paper\)/);
   assert.match(base, /button\.primary\s*\{[^}]*var\(--on-accent\)[^}]*var\(--accent-solid\)/);
   assert.match(base, /select option\s*\{[^}]*var\(--raised\)/);
@@ -1376,7 +1376,7 @@ test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变�
   assert.match(base, /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\)/);
   assert.match(base, /\.search:focus-within\s*\{[^}]*var\(--focus\)/);
 
-  const surfaces = sheet('themes/surfaces.css');
+  const surfaces = sheet('views/surfaces.css');
   assert.match(surfaces, /dialog[^{]*\{[^}]*background:\s*var\(--raised\)/);
   assert.match(surfaces, /dialog::backdrop\s*\{[^}]*var\(--backdrop\)/);
   assert.match(surfaces, /dialog input,\s*dialog select\s*\{[^}]*var\(--line-strong\)/);
@@ -1385,7 +1385,7 @@ test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变�
   assert.match(surfaces, /\.notice\s*\{[^}]*color:\s*var\(--danger\)/);
 
   // 换主题不得隐藏警告与禁止状态：两种颜色都有定义，且仍被使用。
-  const chat = sheet('themes/chat.css');
+  const chat = sheet('views/chat.css');
   assert.match(chat, /\.send-status\[data-warning\]\s*\{[^}]*var\(--warning\)/);
   assert.match(chat, /:has\(textarea:disabled\)\s*\{[^}]*var\(--pale\)/);
   assert.match(chat, /:focus-within\s*\{[^}]*var\(--focus\)/);
@@ -1472,7 +1472,7 @@ test('布局：保留三栏与窄窗结构，入口只看 body 上的标记', ()
   assert.match(narrowRules, /&\[data-chat='open'\][^{]*> aside\s*\{\s*display:\s*none;/, '打开对话后让出侧栏');
   assert.match(narrowRules, /\.back\s*\{\s*display:\s*inline-flex;/);
 
-  for (const path of sheets.filter((item) => item.startsWith('themes/'))) {
+  for (const path of sheets.filter((item) => item.startsWith('themes/') || item.startsWith('views/'))) {
     assert.doesNotMatch(sheet(path), /grid-template-areas/, `${path} 不得改动页面网格`);
   }
   assert.doesNotMatch(base, /grid-template-areas/, '共用结构不决定区域排列');

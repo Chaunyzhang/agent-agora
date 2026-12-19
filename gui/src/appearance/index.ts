@@ -7,12 +7,12 @@
  */
 import './themes/light.css';
 import './themes/dark.css';
-import './themes/base.css';
-import './themes/surfaces.css';
-import './themes/navigation.css';
-import './themes/directory.css';
-import './themes/chat.css';
-import './themes/panels.css';
+import './views/base.css';
+import './views/surfaces.css';
+import './views/navigation.css';
+import './views/directory.css';
+import './views/chat.css';
+import './views/panels.css';
 import './layouts/density.css';
 import './layouts/shell.css';
 import './layouts/shells/classic.css';

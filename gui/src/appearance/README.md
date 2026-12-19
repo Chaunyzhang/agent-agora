@@ -82,15 +82,16 @@ appearance/
 ├── types.ts                    取值、默认值与校验，从清单推导
 ├── options.ts                  设置文案与测试标签
 ├── AppearanceSettings.tsx      外观设置
-├── themes/
+├── themes/                     皮肤层：只放颜色
 │   ├── light.css  dark.css     皮肤的语义变量，逐项对应
+│   └── palette.ts              交给绘制模块的颜色，与样式变量一致
+├── views/                      视图层：组件样式，颜色只取变量
 │   ├── base.css                文字、控件、聚焦
 │   ├── surfaces.css            弹窗、弹出层、菜单、提示
 │   ├── navigation.css          导航栏与侧栏列表
 │   ├── directory.css           欢迎页与通讯录
 │   ├── chat.css                历史、处理经过、输入区
-│   ├── panels.css              会话管理与设置类弹窗
-│   └── palette.ts              交给绘制模块的颜色，与样式变量一致
+│   └── panels.css              会话管理与设置类弹窗
 ├── layouts/
 │   ├── density.css             标准与紧凑两套尺寸变量，按页面选用的侧栏宽度
 │   ├── shell.css               各骨架共用的区域、面板、设置弹出层
