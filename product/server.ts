@@ -144,7 +144,7 @@ if (import.meta.main) {
   try {
     const supported = new Set(["PRODUCT_ADDRESS", "PRODUCT_SESSIONS", "PRODUCT_REPLY_SESSIONS",
       "PRODUCT_PUBLISHER", "PRODUCT_INTERACTION_RULES", "PRODUCT_PEER_TURNS", "PRODUCT_PEER_EXECUTION", "PRODUCT_ACP_ISOLATION_VERIFIED", "PRODUCT_WORKSPACES",
-      "PRODUCT_WORKSPACE_CATALOG", ...[
+      "PRODUCT_WORKSPACE_CATALOG", "PRODUCT_ORGANIZATION", ...[
         "HOME", "INSTANCES", "COMMUNICATION", "ACTIONS", "LOG_DIR", "RUN_TIMEOUT_MS", "ALLOW_CONTROL", "ALLOW_RECOVERY",
         // Other Hubdek entry points can share the environment. These grant nothing here.
         "ACCESS", "DB", "PORT", "SOCKET", "URL", "TOKEN", "MCP_URL", "MCP_TOKEN",
@@ -167,7 +167,8 @@ if (import.meta.main) {
       sessions: env.PRODUCT_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_SESSIONS),
       replySessions: env.PRODUCT_REPLY_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_REPLY_SESSIONS),
       peerExecution: env.PRODUCT_PEER_EXECUTION === undefined ? undefined : JSON.parse(env.PRODUCT_PEER_EXECUTION),
-      peerTurns: env.PRODUCT_PEER_TURNS === undefined ? 0 : Number(env.PRODUCT_PEER_TURNS),
+      peerTurns: env.PRODUCT_PEER_TURNS === undefined ? undefined : Number(env.PRODUCT_PEER_TURNS),
+      organization: env.PRODUCT_ORGANIZATION === undefined ? undefined : JSON.parse(env.PRODUCT_ORGANIZATION),
       acpIsolationVerified: env.PRODUCT_ACP_ISOLATION_VERIFIED === "1",
       workspaces: env.PRODUCT_WORKSPACES === undefined ? undefined : JSON.parse(env.PRODUCT_WORKSPACES),
       workspaceCatalog: env.PRODUCT_WORKSPACE_CATALOG === undefined ? undefined : JSON.parse(env.PRODUCT_WORKSPACE_CATALOG),
