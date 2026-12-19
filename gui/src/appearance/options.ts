@@ -1,4 +1,6 @@
 /** 外观设置的中文文案与测试标签。不含 JSX，便于单独核对。 */
+import { densities, skins } from './registry.ts';
+import type { RegistryEntry } from './registry.ts';
 import type { EffectChoice, LayoutName, PerformanceChoice, ThemeName } from './types.ts';
 
 export interface AppearanceOption<T extends string> {
@@ -15,15 +17,14 @@ export const appearanceLabels = {
   performance: '性能偏好',
 } as const;
 
-export const themeOptions: readonly AppearanceOption<ThemeName>[] = [
-  { value: 'light', label: '浅色', hint: '明亮背景，适合白天使用。' },
-  { value: 'dark', label: '深色', hint: '深色背景，适合弱光环境。' },
-];
+/** 登记清单里的每一项都成为一个选项，顺序与清单一致。 */
+function optionsOf<T extends string>(entries: readonly (RegistryEntry & { readonly id: T })[]): readonly AppearanceOption<T>[] {
+  return entries.map(({ id, label, hint }) => ({ value: id, label, hint }));
+}
 
-export const layoutOptions: readonly AppearanceOption<LayoutName>[] = [
-  { value: 'standard', label: '标准', hint: '间距宽松，层次清楚。' },
-  { value: 'compact', label: '紧凑', hint: '收窄边栏和行高，同屏显示更多内容。' },
-];
+export const themeOptions: readonly AppearanceOption<ThemeName>[] = optionsOf(skins);
+
+export const layoutOptions: readonly AppearanceOption<LayoutName>[] = optionsOf(densities);
 
 export const effectOptions: readonly AppearanceOption<EffectChoice>[] = [
   { value: 'auto', label: '自动', hint: '按性能偏好和设备实测选择，无法绘制时逐级回退。' },

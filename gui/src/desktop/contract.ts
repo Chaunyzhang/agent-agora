@@ -407,17 +407,41 @@ export interface LocalHost {
 
 // ── 本机外观偏好 ───────────────────────────────────────────────────
 
-export type AppearanceTheme = "light" | "dark";
-export type AppearanceLayout = "standard" | "compact";
-export type AppearanceEffect = "css" | "canvas" | "webgl" | "auto";
-export type AppearancePerformance = "auto" | "eco" | "balanced" | "high";
+/**
+ * 外观选项的编号。小写字母开头，只含小写字母、数字和连字符，最长 32 个字符。
+ * 主进程只核对格式，是否认识这个编号由页面按登记清单判断。
+ */
+export type AppearanceId = string;
 
-/** 只保存这四项选择。不含路径、脚本、样式正文和产品权限字段。 */
+/** 单个页面的视图和配色。 */
+export interface AppearancePage {
+  view: AppearanceId;
+  palette: AppearanceId;
+}
+
+/** 只保存这些选择。不含路径、脚本、样式正文和产品权限字段。 */
 export interface Appearance {
-  theme: AppearanceTheme;
-  layout: AppearanceLayout;
-  effect: AppearanceEffect;
-  performance: AppearancePerformance;
+  /** 皮肤 */
+  theme: AppearanceId;
+  /** 疏密 */
+  layout: AppearanceId;
+  effect: AppearanceId;
+  performance: AppearanceId;
+  /** 骨架 */
+  shell: AppearanceId;
+  /** 聊天背景 */
+  background: AppearanceId;
+  /** 按页面编号保存，最多 32 页。 */
+  pages: Record<AppearanceId, AppearancePage>;
+}
+
+/**
+ * 读出的偏好。从未保存过的项不出现。
+ * 格式不符或不属于外观偏好的内容已被主进程丢弃，此时 dropped 为 true，其余各项照常给出。
+ */
+export interface StoredAppearance {
+  value: Partial<Appearance>;
+  dropped: boolean;
 }
 
 // ── 方法 ───────────────────────────────────────────────────────────
@@ -474,6 +498,6 @@ export interface DesktopApi {
   localStart(version: string): Promise<LocalHost>;
 
   // 本机外观偏好，不经过产品服务
-  readAppearance(): Promise<Appearance>;
+  readAppearance(): Promise<StoredAppearance>;
   saveAppearance(value: Appearance): Promise<Appearance>;
 }

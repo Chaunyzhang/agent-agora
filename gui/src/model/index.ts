@@ -23,7 +23,7 @@ export { failureCode } from "./failure.ts";
 
 // 页面用到的数据形状。功能模块不直接导入 desktop 目录。
 export type {
-  ActivityAttempt, Appearance, AppearanceEffect, AppearanceLayout, AppearancePerformance, AppearanceTheme,
+  ActivityAttempt, Appearance, AppearanceId, AppearancePage, StoredAppearance,
   Contact, ControlAction, ControlName, ControlResult, Cursor, ExecutionChange, FailureCode, LocalHost, LocalProfile,
   Message, PeerLink, PeerPermissions, PendingPage, PendingRequest, PermissionAction, PermissionEndpoint, Policy,
   Profile, RecoveryOperation, RequestActivity, RestrictionChange, RunRecord, SendIntent, SessionInspection,

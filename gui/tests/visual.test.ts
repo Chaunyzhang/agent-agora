@@ -43,12 +43,17 @@ import {
   themeOptions,
 } from '../src/appearance/options.ts';
 import { effectHex, effectPalette, hexToRgb } from '../src/appearance/themes/palette.ts';
+import { densities, idPattern, skins } from '../src/appearance/registry.ts';
 import {
+  backgroundNames,
   defaultAppearance,
   effectChoices,
   layoutNames,
   normalizeAppearance,
+  paletteNames,
   performanceChoices,
+  sameAppearance,
+  shellNames,
   themeNames,
 } from '../src/appearance/types.ts';
 
@@ -1212,6 +1217,9 @@ test('公共入口：导出约定的名字，并按依赖顺序载入全部全�
     .map((path) => `./${path}`)
     .sort();
   assert.deepEqual([...loaded].sort(), globalSheets, '每个全局样式文件都要从入口载入');
+  for (const skin of skins) {
+    assert.ok(loaded.includes(`./themes/${skin.id}.css`), `登记的皮肤 ${skin.id} 要从入口载入`);
+  }
 
   const effect = read('effects/StatusEffect.tsx');
   assert.match(effect, /active: boolean;/);
@@ -1253,14 +1261,15 @@ function blockAfter(source: string, selector: string): string {
   return source.slice(open + 1, close);
 }
 
-test('主题：浅色与深色定义同一组语义变量，取值确有区别', () => {
-  const light = sheet('themes/light.css');
-  const dark = sheet('themes/dark.css');
-  const lightNames = definedIn(light).sort();
-  const darkNames = definedIn(dark).sort();
-  assert.deepEqual(darkNames, lightNames, '两套主题的变量必须逐项对应');
-  assert.equal(new Set(lightNames).size, lightNames.length, '同一主题内变量不得重复定义');
-  assert.ok(lightNames.length >= 28);
+// 原检查点名浅色与深色。改为对登记清单里的每套皮肤运行同样的检查，浅色与深色仍逐项覆盖，标准不变。
+test('主题：登记的每套皮肤定义同一组语义变量，取值确有区别', () => {
+  assert.deepEqual(themeNames.slice(0, 2), ['light', 'dark'], '官方的浅色与深色保留在清单中');
+  assert.equal(themeNames[0], defaultAppearance.theme, '清单第一项是默认皮肤');
+  assert.equal(new Set(themeNames).size, themeNames.length, '皮肤编号不得重复');
+  const [first] = skins;
+  const base = sheet(`themes/${first.id}.css`);
+  const baseNames = definedIn(base).sort();
+  assert.ok(baseNames.length >= 28);
 
   const required = [
     '--ink',
@@ -1281,15 +1290,33 @@ test('主题：浅色与深色定义同一组语义变量，取值确有区别',
     '--warning',
     '--danger',
   ];
-  for (const name of required) assert.ok(lightNames.includes(name), `缺少 ${name}`);
-  for (const name of ['--paper', '--raised', '--ink', '--accent', '--line', '--warning', '--danger']) {
-    assert.notEqual(valueOf(light, name), valueOf(dark, name), `${name} 在两套主题下应不同`);
+  for (const skin of skins) {
+    assert.match(skin.id, idPattern);
+    const source = sheet(`themes/${skin.id}.css`);
+    const names = definedIn(source).sort();
+    assert.deepEqual(names, baseNames, `${skin.id} 的变量必须与 ${first.id} 逐项对应`);
+    assert.equal(new Set(names).size, names.length, `${skin.id} 内变量不得重复定义`);
+    for (const name of required) assert.ok(names.includes(name), `${skin.id} 缺少 ${name}`);
+    assert.match(source, new RegExp(`color-scheme:\\s*${skin.scheme};`));
+    if (skin.id === first.id) {
+      assert.match(source, new RegExp(`:root,\\s*body\\[data-theme='${skin.id}'\\]\\s*\\{`), '没有主题标记时用默认皮肤');
+    } else {
+      assert.match(source, new RegExp(`^\\s*body\\[data-theme='${skin.id}'\\]\\s*\\{`, 'm'), `${skin.id} 只由 body 上的标记启用`);
+      assert.doesNotMatch(source, /:root/, `${skin.id} 不得覆盖默认皮肤`);
+    }
   }
-
-  assert.match(light, /color-scheme:\s*light;/);
-  assert.match(dark, /color-scheme:\s*dark;/);
-  assert.match(light, /:root,\s*body\[data-theme='light'\]\s*\{/, '没有主题标记时用浅色');
-  assert.match(dark, /^\s*body\[data-theme='dark'\]\s*\{/, '深色只由 body 上的标记启用');
+  for (const one of skins) {
+    for (const two of skins) {
+      if (one.id >= two.id) continue;
+      const left = sheet(`themes/${one.id}.css`);
+      const right = sheet(`themes/${two.id}.css`);
+      assert.ok(baseNames.some((name) => valueOf(left, name) !== valueOf(right, name)), `${one.id} 与 ${two.id} 不得完全相同`);
+      if (one.scheme === two.scheme) continue;
+      for (const name of ['--paper', '--raised', '--ink', '--accent', '--line', '--warning', '--danger']) {
+        assert.notEqual(valueOf(left, name), valueOf(right, name), `${name} 在 ${one.id} 与 ${two.id} 下应不同`);
+      }
+    }
+  }
 });
 
 test('主题：交给绘制模块的颜色与样式变量一致', () => {
@@ -1303,6 +1330,7 @@ test('主题：交给绘制模块的颜色与样式变量一致', () => {
       assert.ok(channel >= 0 && channel <= 1);
     }
   }
+  assert.deepEqual(Object.keys(effectPalette).sort(), [...themeNames].sort(), '每套皮肤都有绘制颜色');
   assert.notDeepEqual(effectPalette.light, effectPalette.dark);
   assert.deepEqual(hexToRgb('#ff0080'), [1, 0, 128 / 255]);
   assert.deepEqual(hexToRgb('不是颜色'), [0, 0, 0]);
@@ -1318,7 +1346,7 @@ test('主题：样式引用的变量都有定义，颜色只来自变量，不�
     for (const name of usedIn(source)) {
       assert.ok(defined.has(name) || runtime.has(name), `${path} 引用了未定义的 ${name}`);
     }
-    if (path === 'themes/light.css' || path === 'themes/dark.css') continue;
+    if (themeNames.some((theme) => path === `themes/${theme}.css`)) continue;
     assert.doesNotMatch(source, /#[0-9a-f]{3,8}\b/i, `${path} 不得写死颜色`);
     assert.doesNotMatch(source, /\b(?:rgba?|hsla?)\(/, `${path} 不得写死颜色`);
     const ids = [...source.matchAll(/#[a-z][\w-]*/gi)].map((match) => match[0]);
@@ -1354,11 +1382,18 @@ test('主题：文本、控件、弹窗、菜单和聚焦状态都由语义变�
   assert.match(chat, /:focus-within\s*\{[^}]*var\(--focus\)/);
 });
 
-test('布局：标准与紧凑定义同一组尺寸变量，紧凑确实更密', () => {
+// 原检查点名标准与紧凑。变量对应关系改为对清单里的每种疏密运行，紧凑更密和标准尺寸的检查保持原样。
+test('布局：登记的每种疏密定义同一组尺寸变量，紧凑确实更密', () => {
   const density = sheet('layouts/density.css');
+  assert.deepEqual(layoutNames.slice(0, 2), ['standard', 'compact'], '官方的标准与紧凑保留在清单中');
+  assert.equal(layoutNames[0], defaultAppearance.layout, '清单第一项是默认疏密');
   const standard = blockAfter(density, "body[data-layout='standard']");
   const compact = blockAfter(density, "body[data-layout='compact']");
-  assert.deepEqual(definedIn(compact).sort(), definedIn(standard).sort());
+  for (const entry of densities) {
+    assert.match(entry.id, idPattern);
+    const block = blockAfter(density, `body[data-layout='${entry.id}']`);
+    assert.deepEqual(definedIn(block).sort(), definedIn(standard).sort(), `${entry.id} 的尺寸变量必须与标准逐项对应`);
+  }
   assert.ok(definedIn(standard).length >= 15);
   assert.match(density, /:root,\s*body\[data-layout='standard'\]\s*\{/, '没有布局标记时用标准布局');
 
@@ -1447,11 +1482,28 @@ test('偏好：默认保留纯 CSS 界面，来源不可信的取值逐项回到
     layout: 'standard',
     effect: 'css',
     performance: 'auto',
+    shell: 'classic',
+    background: 'plain',
+    pages: {},
   });
   assert.ok(Object.isFrozen(defaultAppearance));
+  assert.ok(Object.isFrozen(defaultAppearance.pages));
+  for (const [names, chosen] of [
+    [themeNames, defaultAppearance.theme],
+    [layoutNames, defaultAppearance.layout],
+    [shellNames, defaultAppearance.shell],
+    [backgroundNames, defaultAppearance.background],
+  ] as const) {
+    assert.equal(names[0], chosen, '每个清单的第一项是默认值');
+    for (const name of names) assert.match(name, idPattern);
+  }
+  assert.ok(paletteNames.includes('skin'), '单页配色可以选择跟随皮肤');
 
-  for (const broken of [null, undefined, 'dark', 42, [], {}]) {
-    assert.deepEqual(normalizeAppearance(broken), defaultAppearance);
+  for (const broken of [null, 'dark', 42, []]) {
+    assert.deepEqual(normalizeAppearance(broken), { appearance: defaultAppearance, unrecognized: true });
+  }
+  for (const empty of [undefined, {}]) {
+    assert.deepEqual(normalizeAppearance(empty), { appearance: defaultAppearance, unrecognized: false }, '从未保存过不提示');
   }
   assert.deepEqual(
     normalizeAppearance({
@@ -1462,16 +1514,69 @@ test('偏好：默认保留纯 CSS 界面，来源不可信的取值逐项回到
       script: 'alert(1)',
       path: '/etc/passwd',
     }),
-    { theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' },
-    '只保留四个合法字段',
+    {
+      appearance: { ...defaultAppearance, theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' },
+      unrecognized: true,
+    },
+    '只保留合法字段',
   );
-  assert.deepEqual(normalizeAppearance({ theme: 'neon', effect: 'canvas', performance: 3 }), {
-    theme: 'light',
-    layout: 'standard',
-    effect: 'canvas',
-    performance: 'auto',
+  // 旧版只存四项。四项都认识时全部采用，缺的项用默认值，不提示。
+  assert.deepEqual(normalizeAppearance({ theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' }), {
+    appearance: { ...defaultAppearance, theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco' },
+    unrecognized: false,
   });
-  assert.notEqual(normalizeAppearance(null), defaultAppearance, '每次返回新的对象');
+  assert.deepEqual(normalizeAppearance({ theme: 'neon', effect: 'canvas', performance: 3 }), {
+    appearance: { ...defaultAppearance, effect: 'canvas' },
+    unrecognized: true,
+  });
+  // 格式合规但未登记的编号只让这一项回到默认，其他项照常采用。
+  for (const [field, unknown] of [
+    ['theme', 'system'],
+    ['layout', 'wide'],
+    ['effect', 'webgl2'],
+    ['effect', 'canvas2d'],
+    ['performance', 'max'],
+    ['shell', 'top-nav'],
+    ['background', 'stars'],
+  ] as const) {
+    const chosen = { theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco', [field]: unknown };
+    const { appearance, unrecognized } = normalizeAppearance(chosen);
+    assert.equal(unrecognized, true);
+    assert.equal(appearance[field], defaultAppearance[field], `${field} 回到默认`);
+    for (const other of ['theme', 'layout', 'effect', 'performance'] as const) {
+      if (other !== field) assert.equal(appearance[other], chosen[other], `${field} 不认识时 ${other} 不受影响`);
+    }
+  }
+
+  // 按页面的选择：只采用页面清单里登记的页面和视图，配色只认登记的配色。
+  const catalog = { contacts: ['list', 'cards'], messages: ['list'] };
+  const pages = {
+    contacts: { view: 'cards', palette: 'skin' },
+    messages: { view: 'grid', palette: 'skin' },
+    stats: { view: 'list', palette: 'skin' },
+  };
+  assert.deepEqual(normalizeAppearance({ theme: 'dark', pages }, catalog), {
+    appearance: {
+      ...defaultAppearance,
+      theme: 'dark',
+      pages: { contacts: { view: 'cards', palette: 'skin' }, messages: { view: 'list', palette: 'skin' } },
+    },
+    unrecognized: true,
+  });
+  assert.deepEqual(
+    normalizeAppearance({ pages: { contacts: { view: 'cards', palette: 'neon' } } }, catalog).appearance.pages,
+    { contacts: { view: 'cards', palette: 'skin' } },
+    '配色不认识时只换掉配色',
+  );
+  assert.equal(normalizeAppearance({ pages: { contacts: { view: 'cards', palette: 'skin' } } }, catalog).unrecognized, false);
+  assert.equal(normalizeAppearance({ pages: { contacts: { view: 'cards', palette: 'skin' } } }).unrecognized, true, '页面没有登记时不采用');
+  assert.equal(normalizeAppearance({ pages: { toString: { view: 'list', palette: 'skin' } } }, catalog).unrecognized, true);
+  assert.equal(normalizeAppearance({ pages: [] }, catalog).unrecognized, true);
+
+  assert.notEqual(normalizeAppearance(null).appearance, defaultAppearance, '每次返回新的对象');
+  assert.ok(sameAppearance(normalizeAppearance({ pages }, catalog).appearance, normalizeAppearance({ pages }, catalog).appearance));
+  assert.ok(!sameAppearance(defaultAppearance, { ...defaultAppearance, pages: { contacts: { view: 'list', palette: 'skin' } } }));
+  assert.ok(!sameAppearance(defaultAppearance, { ...defaultAppearance, shell: 'classic', background: 'plain', theme: 'dark' }));
 });
 
 test('计划：明确选择只用所选方式，自动选择才有候选链，静止时不给候选', () => {

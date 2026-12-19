@@ -3,7 +3,6 @@
 import { createRef, StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { defaultAppearance } from "../appearance/index.ts";
 import { desktop } from "../desktop/client.ts";
 import { createOperations, createSessions, failureCode } from "../model/index.ts";
 import type { Turn } from "../model/index.ts";
@@ -19,7 +18,8 @@ if (!mount) throw new Error("页面缺少挂载点 #root");
 const state = createWindowState();
 const view = createView();
 const revision = createRevision();
-const preferences = createPreferences(desktop, defaultAppearance);
+// 页面清单还没有登记视图，暂不保存按页面的选择。
+const preferences = createPreferences(desktop, {});
 // 恢复面板打开时在这里挂接观察者。模型收到请求进度后转给它，没有挂接时什么也不做。
 const observer = createRef<(turn: Turn) => void>();
 

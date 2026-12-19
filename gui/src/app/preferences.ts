@@ -1,6 +1,9 @@
 // 本机外观偏好。选择立即生效，读取和各次保存排成一队逐个执行，后提出的不会被先提出的结果覆盖。
-// 偏好由主进程校验并保存在本机，不经过产品服务。这里不引用 React 和 DOM。
-import type { Appearance, DesktopApi } from "../desktop/client.ts";
+// 偏好由主进程按格式校验并保存在本机，不经过产品服务。是否认识每个编号由外观模块按登记清单判断。
+// 这里不引用 React 和 DOM。
+import { copyAppearance, defaultAppearance, normalizeAppearance, sameAppearance } from "../appearance/index.ts";
+import type { Appearance, PageCatalog } from "../appearance/index.ts";
+import type { DesktopApi } from "../desktop/client.ts";
 
 export type AppearanceApi = Pick<DesktopApi, "readAppearance" | "saveAppearance">;
 
@@ -24,6 +27,7 @@ export interface Preferences {
 
 const notices = {
   damaged: "已保存的外观偏好无法识别，当前使用默认外观。重新选择后会覆盖保存。",
+  partial: "已保存的外观偏好中有几项无法识别，这几项已恢复默认，其余照常生效。重新选择后会覆盖保存。",
   unread: "暂时无法读取外观偏好，当前使用默认外观。",
   unsaved: "外观偏好未能保存，已恢复默认外观。",
 };
@@ -34,26 +38,17 @@ function reason(error: unknown): string {
     typeof error.message === "string" ? error.message : "";
 }
 
-const fields = ["theme", "layout", "effect", "performance"] as const;
-
-// 取值白名单由主进程把关。这里只确认四项齐全，避免把残缺的结果交给样式和组件。
-function complete(value: Appearance | null | undefined): value is Appearance {
+// 只确认给出的是一份完整且每项都认识的选择，避免把残缺的结果交给样式和组件。
+function complete(value: unknown, catalog: PageCatalog): value is Appearance {
   if (typeof value !== "object" || value === null) return false;
-  const record: Appearance = value;
-  return fields.every(key => typeof record[key] === "string" && record[key].length > 0);
+  if (!Object.keys(defaultAppearance).every(field => field in value)) return false;
+  const { appearance, unrecognized } = normalizeAppearance(value, catalog);
+  return !unrecognized && sameAppearance(appearance, value as Appearance);
 }
 
-// 只带走四项选择，调用方对象上的其他内容不进入状态，也不交给主进程。
-function only({ theme, layout, effect, performance }: Appearance): Appearance {
-  return { theme, layout, effect, performance };
-}
-
-function same(a: Appearance, b: Appearance): boolean {
-  return fields.every(key => a[key] === b[key]);
-}
-
-export function createPreferences(api: AppearanceApi, fallback: Appearance): Preferences {
-  const defaults = only(fallback);
+/** catalog 是每个页面登记的视图，由窗口入口按页面清单给出。 */
+export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Preferences {
+  const defaults = copyAppearance(defaultAppearance);
   let snapshot: PreferencesSnapshot = Object.freeze({ appearance: defaults, notice: "" });
   const listeners = new Set<() => void>();
   // 读取和保存共用一条队列。前一项有了结果才开始下一项。
@@ -64,7 +59,7 @@ export function createPreferences(api: AppearanceApi, fallback: Appearance): Pre
   let closed = false;
 
   function publish(appearance: Appearance, notice: string): void {
-    if (closed || (notice === snapshot.notice && same(appearance, snapshot.appearance))) return;
+    if (closed || (notice === snapshot.notice && sameAppearance(appearance, snapshot.appearance))) return;
     snapshot = Object.freeze({ appearance, notice });
     for (const listener of Array.from(listeners)) listener();
   }
@@ -84,9 +79,16 @@ export function createPreferences(api: AppearanceApi, fallback: Appearance): Pre
         let stored: Appearance | undefined;
         let notice = "";
         try {
-          const value = await api.readAppearance();
-          if (complete(value)) stored = only(value);
-          else notice = notices.damaged;
+          const result = await api.readAppearance();
+          if (typeof result !== "object" || result === null || typeof result.value !== "object" ||
+            result.value === null) {
+            notice = notices.damaged;
+          } else {
+            // 逐项采用。不认识的项回到默认，其余照常生效，提示一次。
+            const { appearance, unrecognized } = normalizeAppearance(result.value, catalog);
+            stored = appearance;
+            if (unrecognized || result.dropped !== false) notice = notices.partial;
+          }
         } catch (error) {
           notice = reason(error) === "appearance_unreadable" ? notices.damaged : notices.unread;
         }
@@ -95,16 +97,16 @@ export function createPreferences(api: AppearanceApi, fallback: Appearance): Pre
       return tail;
     },
     change(next) {
-      if (closed || !complete(next)) return;
+      if (closed || !complete(next, catalog)) return;
       const turn = ++latest;
-      const chosen = only(next);
+      const chosen = copyAppearance(next);
       publish(chosen, "");
       tail = tail.then(async () => {
         if (closed) return;
         try {
           const saved = await api.saveAppearance(chosen);
           // 以主进程确认写入的内容为准。回执残缺时保留用户刚选的外观。
-          if (turn === latest) publish(complete(saved) ? only(saved) : chosen, "");
+          if (turn === latest) publish(complete(saved, catalog) ? copyAppearance(saved) : chosen, "");
         } catch {
           if (turn === latest) publish(defaults, notices.unsaved);
         }

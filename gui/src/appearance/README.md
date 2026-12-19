@@ -9,11 +9,24 @@ import type { Appearance } from './appearance/index.ts';
 
 | 导出 | 说明 |
 |---|---|
-| `Appearance` | `theme` 浅色或深色，`layout` 标准或紧凑，`effect` 纯 CSS、Canvas 2D、WebGL 或自动，`performance` 自动、节能、均衡或高画质 |
-| `defaultAppearance` | 浅色、标准、纯 CSS、自动。首次启动不创建任何绘制上下文 |
-| `normalizeAppearance(value)` | 把读回的偏好收敛为合法取值，逐项回到默认，丢弃多余字段 |
+| `Appearance` | `theme` 皮肤，`layout` 疏密，`effect` 纯 CSS、Canvas 2D、WebGL 或自动，`performance` 自动、节能、均衡或高画质，`shell` 骨架，`background` 聊天背景，`pages` 按页面编号保存的视图和配色 |
+| `defaultAppearance` | 浅色、标准、纯 CSS、自动、三栏、纯色背景，没有按页面的选择。首次启动不创建任何绘制上下文 |
+| `normalizeAppearance(value, catalog)` | 把读回的偏好收敛为合法取值。每项单独判断，不认识的只让这一项回到默认，丢弃多余字段，并报告有没有未采用的取值。`catalog` 是上层给出的每个页面登记的视图 |
+| `sameAppearance(a, b)`、`copyAppearance(value)` | 比较两份选择；只带走登记字段复制一份 |
 | `StatusEffect` | 属性 `active`、`appearance`。对话标题旁的执行状态装饰 |
 | `AppearanceSettings` | 属性 `value`、`onChange`。受控的外观设置 |
+
+## 登记清单
+
+`registry.ts` 登记皮肤、疏密、骨架、单页配色和聊天背景。类型、设置选项、绘制颜色和校验都从清单推导，清单第一项是默认值。
+
+| 清单 | 新增一项需要 |
+|---|---|
+| `skins` | 一条登记（编号、名称、说明、明暗、绘制颜色），`themes/<编号>.css` 定义与浅色逐项对应的变量，从 `index.ts` 载入 |
+| `densities` | 一条登记，`layouts/density.css` 里 `body[data-layout='<编号>']` 定义与标准逐项对应的尺寸 |
+| `shells` `palettes` `backgrounds` | 一条登记和对应样式 |
+
+编号小写字母开头，只含小写字母、数字和连字符，最长 32 个字符。主进程保存时只核对这个格式；是否认识某个编号由页面按清单判断。视觉测试对每个登记项运行同样的检查。
 
 ## 上层需要做的事
 
@@ -21,8 +34,8 @@ import type { Appearance } from './appearance/index.ts';
 
 | 标记 | 取值 | 作用 |
 |---|---|---|
-| `data-theme` | `light` `dark` | 选用语义颜色。缺省按浅色 |
-| `data-layout` | `standard` `compact` | 选用尺寸变量。缺省按标准 |
+| `data-theme` | 皮肤清单中的编号 | 选用语义颜色。缺省按浅色 |
+| `data-layout` | 疏密清单中的编号 | 选用尺寸变量。缺省按标准 |
 | `data-performance` | `auto` `eco` `balanced` `high` | `eco` 时样式层直接停用装饰动画 |
 | `data-entry` | `messages` `contacts` | 决定侧栏宽度和窄窗下的取舍 |
 
@@ -57,11 +70,12 @@ import type { Appearance } from './appearance/index.ts';
 ```text
 appearance/
 ├── index.ts                    公共入口，按依赖顺序载入样式
-├── types.ts                    取值、默认值与校验
+├── registry.ts                 登记清单
+├── types.ts                    取值、默认值与校验，从清单推导
 ├── options.ts                  设置文案与测试标签
 ├── AppearanceSettings.tsx      外观设置
 ├── themes/
-│   ├── light.css  dark.css     两套语义变量，逐项对应
+│   ├── light.css  dark.css     皮肤的语义变量，逐项对应
 │   ├── base.css                文字、控件、聚焦
 │   ├── surfaces.css            弹窗、弹出层、菜单、提示
 │   ├── navigation.css          导航栏与侧栏列表

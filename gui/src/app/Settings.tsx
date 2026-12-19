@@ -23,7 +23,7 @@ function stay(event: { target: EventTarget; preventDefault(): void }): void {
 }
 
 // 设置弹出层：本机接入与诊断的入口和外观设置。它浮在导航栏旁边，不切换入口，也不遮住当前对话。
-// 外观的四项选择由外观模块绘制，这里只把当前取值交给它，再把新的选择交回 app 保存。
+// 外观选择由外观模块绘制，这里只把当前取值交给它，再把新的选择交回 app 保存。
 export const Settings = memo(function Settings({
   ref, id, appearance, problem, onAppearance, onLocal,
 }: SettingsProps): ReactElement {

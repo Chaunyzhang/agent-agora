@@ -4,8 +4,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const source = name => readFileSync(new URL("../" + name, import.meta.url), "utf8");
-const defaults = { theme: "light", layout: "standard", effect: "css", performance: "auto" };
-const custom = { theme: "dark", layout: "compact", effect: "webgl", performance: "eco" };
+const defaults = { value: {}, dropped: false };
+const custom = {
+  theme: "dark", layout: "compact", effect: "webgl", performance: "eco", shell: "classic", background: "plain",
+  pages: { contacts: { view: "list", palette: "skin" } },
+};
 
 function bridge(reply = () => ({ value: undefined })) {
   const calls = [], exposed = [];

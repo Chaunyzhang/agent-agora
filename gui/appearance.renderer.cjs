@@ -14,15 +14,21 @@ ipcMain.handle = function(channel, fn) {
 };
 
 const name = "appearance.json";
-const defaults = { theme: "light", layout: "standard", effect: "css", performance: "auto" };
-const custom = { theme: "dark", layout: "compact", effect: "webgl", performance: "eco" };
+const defaults = {
+  theme: "light", layout: "standard", effect: "css", performance: "auto", shell: "classic", background: "plain", pages: {},
+};
+const custom = {
+  theme: "dark", layout: "compact", effect: "webgl", performance: "eco", shell: "classic", background: "plain",
+  pages: { contacts: { view: "list", palette: "skin" } },
+};
+const stored = value => ({ value: { value, dropped: false } });
 
-require("./window-fixture.cjs")(null, async ({ win, read, home }) => {
+require("./window-fixture.cjs")(null, async ({ win, read, until, home }) => {
   ipcMain.handle = handle;
   const view = win.webContents;
   const profile = app.getPath("userData");
   const file = join(profile, name);
-  const stored = () => readdirSync(profile).filter(entry => entry.startsWith(name));
+  const files = () => readdirSync(profile).filter(entry => entry.startsWith(name));
   // 经页面里的 window.hubdek 调用，成功与拒绝分开带回。
   const call = (method, ...args) => read(async (method, args) => {
     try {
@@ -41,17 +47,19 @@ require("./window-fixture.cjs")(null, async ({ win, read, home }) => {
     "页面只应拿到具名桌面方法，没有 Node 能力");
 
   rmSync(file, { force: true });
-  assert.deepEqual(await call("readAppearance"), { value: defaults });
-  assert.deepEqual(stored(), [], "读取不应创建文件");
+  assert.deepEqual(await call("readAppearance"), stored({}));
+  assert.deepEqual(files(), [], "读取不应创建文件");
 
   assert.deepEqual(await call("saveAppearance", custom), { value: custom });
-  assert.deepEqual(stored(), [name]);
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), custom);
-  assert.deepEqual(await call("readAppearance"), { value: custom });
+  assert.deepEqual(files(), [name]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 2, ...custom });
+  assert.deepEqual(await call("readAppearance"), stored(custom));
 
   const before = readFileSync(file, "utf8");
-  const invalid = [[], [null], ["dark"], [{}], [{ theme: "dark" }], [{ ...custom, theme: "system" }],
-    [{ ...custom, effect: "webgl2" }], [{ ...custom, path: join(home, name) }],
+  // 主进程只核对格式。格式合规的未知编号（如 system、webgl2）由页面判断，见下方的界面检查。
+  const invalid = [[], [null], ["dark"], [{}], [{ theme: "dark" }], [{ ...custom, theme: "System" }],
+    [{ ...custom, effect: "webgl 2" }], [{ ...custom, path: join(home, name) }],
+    [{ ...custom, pages: { contacts: { view: "list", palette: "skin", file: join(home, name) } } }],
     [{ ...custom, css: "body{display:none}" }], [{ ...custom, can_manage: true }]];
   for (const args of invalid) {
     assert.deepEqual(await call("saveAppearance", ...args), { error: "invalid_request" }, JSON.stringify(args));
@@ -65,21 +73,55 @@ require("./window-fixture.cjs")(null, async ({ win, read, home }) => {
     assert.deepEqual(await handlers["appearance-save"](event, defaults), { error: "forbidden" });
   }
   assert.equal(readFileSync(file, "utf8"), before);
-  assert.deepEqual(await handlers["appearance-read"]({ sender: view, senderFrame: view.mainFrame }), { value: custom });
+  assert.deepEqual(await handlers["appearance-read"]({ sender: view, senderFrame: view.mainFrame }), stored(custom));
 
   const loaded = once(view, "did-finish-load");
   view.reload();
   await loaded;
-  assert.deepEqual(await call("readAppearance"), { value: custom }, "页面重载后仍读到已保存的偏好");
+  assert.deepEqual(await call("readAppearance"), stored(custom), "页面重载后仍读到已保存的偏好");
 
   writeFileSync(file, "{");
   assert.deepEqual(await call("readAppearance"), { error: "appearance_unreadable" });
   assert.equal(readFileSync(file, "utf8"), "{", "读取不应改写损坏的文件");
   const next = { ...defaults, effect: "canvas", performance: "high" };
   assert.deepEqual(await call("saveAppearance", next), { value: next });
-  assert.deepEqual(await call("readAppearance"), { value: next });
-  assert.deepEqual(stored(), [name], "不应留下临时文件");
+  assert.deepEqual(await call("readAppearance"), stored(next));
+  assert.deepEqual(files(), [name], "不应留下临时文件");
+
+  // 页面逐项采用已存偏好。改文件后重载窗口，从 body 标记和设置里的提示核对实际生效的选择。
+  const look = () => read(() => ({
+    theme: document.body.dataset.theme, layout: document.body.dataset.layout,
+    performance: document.body.dataset.performance,
+    notice: document.querySelector(".preferences > small[role='status']")?.textContent ?? "",
+  }));
+  const reopen = async (content, theme) => {
+    writeFileSync(file, content);
+    const reloaded = once(view, "did-finish-load");
+    view.reload();
+    await reloaded;
+    await until(expected => document.body.dataset.theme === expected, theme);
+    return look();
+  };
+  // 旧版的四项文件：全部生效，没有提示。
+  assert.deepEqual(await reopen(JSON.stringify({ theme: "dark", layout: "compact", effect: "webgl", performance: "eco" }), "dark"),
+    { theme: "dark", layout: "compact", performance: "eco", notice: "" });
+  // 一项不认识：只有这一项回到默认，其余照常生效，提示一次。
+  const partly = await reopen(JSON.stringify({ version: 2, ...custom, layout: "wide" }), "dark");
+  assert.deepEqual({ ...partly, notice: "" }, { theme: "dark", layout: "standard", performance: "eco", notice: "" });
+  assert.match(partly.notice, /有几项无法识别.*其余照常生效/);
+  // 格式不符的项由主进程丢弃，页面同样只退回这一项。
+  const malformed = await reopen(JSON.stringify({ ...custom, performance: "Eco!", script: "alert(1)" }), "dark");
+  assert.deepEqual({ ...malformed, notice: "" }, { theme: "dark", layout: "compact", performance: "auto", notice: "" });
+  assert.match(malformed.notice, /有几项无法识别/);
+  // 整份无法解析：全部回到默认并提示。
+  await reopen("{", "light");
+  // 默认外观在读取之前就已生效，等提示出现才算读完。
+  await until(() => document.querySelector(".preferences > small[role='status']")?.textContent !== "");
+  const damaged = await look();
+  assert.deepEqual({ ...damaged, notice: "" }, { theme: "light", layout: "standard", performance: "auto", notice: "" });
+  assert.match(damaged.notice, /无法识别，当前使用默认外观/);
+  assert.equal(readFileSync(file, "utf8"), "{", "页面读取不应改写文件");
 
   assert.equal(existsSync(join(home, name)), false, "外观偏好不应写进产品目录");
-  console.log("外观偏好经真实窗口读写：默认值、保存、重载后保留、非法参数、非本页来源和损坏文件均按约定处理，只写 Electron 用户目录。");
+  console.log("外观偏好经真实窗口读写：空选择、保存、重载后保留、非法参数、非本页来源、旧格式、未知编号和损坏文件均按约定处理，只写 Electron 用户目录。");
 });
