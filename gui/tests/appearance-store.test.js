@@ -241,8 +241,28 @@ test("已存文件逐项读取：旧的四项照常读出，格式不符或多�
     [{ ...legacy, pages: [] }, { value: legacy, dropped: true }],
     [{ ...legacy, pages: { contacts: { view: "cards", palette: "skin" }, Messages: { view: "list", palette: "skin" } } },
       { value: { ...legacy, pages: { contacts: { view: "cards", palette: "skin" } } }, dropped: true }],
+    // 原预期是多一个字段就丢掉整页。复审 05 要求视图和配色各自恢复：仍丢弃多出的 css 并标出，
+    // 但同页合法的视图和配色照常交给页面。
     [{ ...legacy, pages: { contacts: { view: "cards", palette: "skin", css: "x" }, messages: { view: "list", palette: "skin" } } },
-      { value: { ...legacy, pages: { messages: { view: "list", palette: "skin" } } }, dropped: true }],
+      { value: { ...legacy, pages: { contacts: { view: "cards", palette: "skin" }, messages: { view: "list", palette: "skin" } } },
+        dropped: true }],
+    // 配色损坏保住视图，视图损坏保住配色；其他页面和全局各项不变。
+    [{ ...legacy, pages: { contacts: { view: "tree", palette: null }, messages: { view: "list", palette: "mist" } } },
+      { value: { ...legacy, pages: { contacts: { view: "tree" }, messages: { view: "list", palette: "mist" } } }, dropped: true }],
+    [{ ...legacy, pages: { contacts: { view: 7, palette: "mist" }, messages: { view: "list", palette: "mist" } } },
+      { value: { ...legacy, pages: { contacts: { palette: "mist" }, messages: { view: "list", palette: "mist" } } }, dropped: true }],
+    [{ ...legacy, pages: { contacts: { view: "Tree!" } } },
+      { value: { ...legacy, pages: {} }, dropped: true }],
+    [{ ...legacy, pages: { contacts: { palette: "mist", css: "x" } } },
+      { value: { ...legacy, pages: { contacts: { palette: "mist" } } }, dropped: true }],
+    // 两项都不可用时整页丢弃。
+    [{ ...legacy, pages: { contacts: { view: null, palette: 1 }, messages: { view: "list", palette: "mist" } } },
+      { value: { ...legacy, pages: { messages: { view: "list", palette: "mist" } } }, dropped: true }],
+    [{ ...legacy, pages: { contacts: [], messages: { view: "list", palette: "mist" } } },
+      { value: { ...legacy, pages: { messages: { view: "list", palette: "mist" } } }, dropped: true }],
+    // 格式合规但未登记的选项（如 grid、ocean）照常交给页面，由页面按登记清单退回默认。
+    [{ ...legacy, pages: { contacts: { view: "grid", palette: "ocean" } } },
+      stored({ ...legacy, pages: { contacts: { view: "grid", palette: "ocean" } } })],
   ];
   for (const [content, expected] of cases) {
     const root = temp(t);

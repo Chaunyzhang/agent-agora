@@ -113,6 +113,28 @@ require("./window-fixture.cjs")(null, async ({ win, read, until, home }) => {
   const malformed = await reopen(JSON.stringify({ ...custom, performance: "Eco!", script: "alert(1)" }), "dark");
   assert.deepEqual({ ...malformed, notice: "" }, { theme: "dark", layout: "compact", performance: "auto", notice: "" });
   assert.match(malformed.notice, /有几项无法识别/);
+  // 一个页面的视图和配色各自恢复：配色损坏保住树状视图，视图损坏保住雾蓝配色；消息页和全局各项不变，提示一次，不改写文件。
+  const pageLook = async entry => {
+    await read(id => document.querySelector("#" + id).click(), entry);
+    await until(id => document.body.dataset.entry === id, entry);
+    return read(() => ({ palette: document.body.dataset.palette, view: document.querySelector("#directory").dataset.view }));
+  };
+  for (const [contacts, expected] of [
+    [{ view: "tree", palette: null }, { palette: "skin", view: "tree" }],
+    [{ view: 7, palette: "mist" }, { palette: "mist", view: "list" }],
+    [{ view: "grid", palette: "mist" }, { palette: "mist", view: "list" }],
+  ]) {
+    const content = JSON.stringify({ version: 2, ...custom, pages: { contacts, messages: { view: "list", palette: "mist" } } });
+    const recovered = await reopen(content, "dark");
+    assert.deepEqual({ ...recovered, notice: "" }, { theme: "dark", layout: "compact", performance: "eco", notice: "" });
+    assert.match(recovered.notice, /有几项无法识别.*其余照常生效/, JSON.stringify(contacts));
+    assert.equal((await pageLook("messages")).palette, "mist", "消息页不受影响");
+    assert.deepEqual({ ...(await pageLook("contacts")) }, expected, JSON.stringify(contacts));
+    assert.equal(readFileSync(file, "utf8"), content, "读取不应改写文件");
+  }
+  await read(() => document.querySelector("#messages").click());
+  await until(() => document.body.dataset.entry === "messages");
+
   // 整份无法解析：全部回到默认并提示。
   await reopen("{", "light");
   // 默认外观在读取之前就已生效，等提示出现才算读完。

@@ -1681,6 +1681,20 @@ test('偏好：默认保留纯 CSS 界面，来源不可信的取值逐项回到
   assert.equal(normalizeAppearance({ pages: { contacts: { view: 'cards', palette: 'skin' } } }).unrecognized, true, '页面没有登记时不采用');
   assert.equal(normalizeAppearance({ pages: { toString: { view: 'list', palette: 'skin' } } }, catalog).unrecognized, true);
   assert.equal(normalizeAppearance({ pages: [] }, catalog).unrecognized, true);
+  // 主进程逐项恢复后交来的半页记录：缺的一项退回该页默认，留下的一项照常采用，并提示。其他页面和全局项不变。
+  const partial = (look: object) => normalizeAppearance({ theme: 'dark', pages: {
+    contacts: look, messages: { view: 'list', palette: 'mist' } } }, { ...catalog, contacts: ['list', 'cards', 'tree'] });
+  assert.deepEqual(partial({ view: 'tree' }), {
+    appearance: { ...defaultAppearance, theme: 'dark',
+      pages: { contacts: { view: 'tree', palette: 'skin' }, messages: { view: 'list', palette: 'mist' } } },
+    unrecognized: true,
+  });
+  assert.deepEqual(partial({ palette: 'mist' }).appearance.pages,
+    { contacts: { view: 'list', palette: 'mist' }, messages: { view: 'list', palette: 'mist' } });
+  assert.equal(partial({ palette: 'mist' }).unrecognized, true);
+  // 格式合规但未登记的视图或配色：只换掉那一项。
+  assert.deepEqual(partial({ view: 'grid', palette: 'mist' }).appearance.pages.contacts, { view: 'list', palette: 'mist' });
+  assert.deepEqual(partial({ view: 'tree', palette: 'ocean' }).appearance.pages.contacts, { view: 'tree', palette: 'skin' });
 
   // 用户自己的背景图片按编号保存，编号格式不符时退回纯色。
   assert.deepEqual(normalizeAppearance({ background: 'image-0123456789abcdef' }), {

@@ -57,6 +57,20 @@ export function checkAppearance(input) {
   return result;
 }
 
+// 读取时一个页面的视图和配色各自核对：格式相符的一项照常交给页面，另一项损坏或多出字段只丢弃那一项并标出。
+// 两项都不可用时整页丢弃。写入仍由 checkPage 要求恰好两项。
+function readPage(input) {
+  if (!plain(input)) return { page: null, dropped: true };
+  const page = {};
+  let dropped = false;
+  for (const key of Reflect.ownKeys(input)) {
+    const value = own(input, key);
+    if ((key === "view" || key === "palette") && isId(value)) page[key] = value;
+    else dropped = true;
+  }
+  return Object.keys(page).length ? { page, dropped } : { page: null, dropped: true };
+}
+
 // 读取已存文件时逐项核对。格式不符或不属于外观偏好的内容丢弃并标出，其余各项照常交给页面。
 // 从未保存过的项不出现，由页面用默认值补齐。
 function readStored(input) {
@@ -74,12 +88,11 @@ function readStored(input) {
       const pages = {};
       let count = 0;
       for (const page of Reflect.ownKeys(item)) {
-        try {
-          if (!isId(page) || count >= maxPages) throw fail("invalid_request");
-          pages[page] = checkPage(own(item, page));
+        const read = isId(page) && count < maxPages ? readPage(own(item, page)) : { page: null, dropped: true };
+        if (read.dropped) dropped = true;
+        if (read.page) {
+          pages[page] = read.page;
           count += 1;
-        } catch {
-          dropped = true;
         }
       }
       value.pages = pages;
