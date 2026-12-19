@@ -1,11 +1,11 @@
 /*
- * 标准与紧凑两套密度。这里只定义尺寸变量，结构在 shell.css，外观在 themes/。
+ * 标准与紧凑两套密度。这里只定义尺寸变量，结构在 shell.css 和 shells/，外观在 themes/。
  * 切换布局只改 body 上的标记，页面不重建任何元素，输入框、选区和滚动位置都留在原处。
  * body 尚未带布局标记时也用标准布局。
  */
 :root,
 body[data-layout='standard'] {
-  /* 三栏宽度。导航栏随窗口宽度分三档，由 shell.css 选用。 */
+  /* 导航栏和侧栏宽度。导航栏随窗口宽度分三档，由 shell.css 选用。 */
   --rail-wide: 72px;
   --rail-medium: 64px;
   --rail-narrow: 60px;
@@ -56,4 +56,13 @@ body[data-layout='compact'] {
 
   --effect-width: 36px;
   --effect-height: 16px;
+}
+
+/* 每个页面的侧栏宽度。没有单独登记的页面用消息页的宽度。新增页面需要别的宽度时，在上面两组里各加一个尺寸变量，再在这里按页面编号选用。 */
+body {
+  --sidebar: var(--sidebar-messages);
+}
+
+body[data-entry='contacts'] {
+  --sidebar: var(--sidebar-contacts);
 }

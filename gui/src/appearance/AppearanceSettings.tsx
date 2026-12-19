@@ -1,8 +1,8 @@
 /**
- * 外观设置。主题、布局、执行状态效果、性能偏好四项分别选择。
+ * 外观设置。结构、皮肤、疏密、执行状态效果、性能偏好分别选择。
  *
  * 受控组件，只通过 onChange 交回新的取值，不读写任何存储，也不接触桌面接口。
- * 主题和布局用按钮，效果和性能用原生下拉框，全部可以用键盘操作。
+ * 皮肤和疏密用按钮，结构、效果和性能用原生下拉框，全部可以用键盘操作。
  */
 import { useId, useSyncExternalStore } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
@@ -17,9 +17,10 @@ import {
   layoutOptions,
   optionTestId,
   performanceOptions,
+  shellOptions,
   themeOptions,
 } from './options.ts';
-import { isEffectChoice, isPerformanceChoice } from './types.ts';
+import { isEffectChoice, isPerformanceChoice, isShellName } from './types.ts';
 import type { Appearance, LayoutName, ThemeName } from './types.ts';
 import styles from './AppearanceSettings.module.css';
 
@@ -31,11 +32,17 @@ export interface AppearanceSettingsProps {
 export function AppearanceSettings({ value, onChange }: AppearanceSettingsProps): ReactElement {
   const id = useId();
   const status = useSyncExternalStore(subscribeEffectStatus, readEffectStatus, readEffectStatus);
+  const shellId = `${id}shell`;
   const themeId = `${id}theme`;
   const layoutId = `${id}layout`;
   const effectId = `${id}effect`;
   const performanceId = `${id}performance`;
   const statusId = `${id}status`;
+
+  function pickShell(event: ChangeEvent<HTMLSelectElement>): void {
+    const shell = event.target.value;
+    if (isShellName(shell) && shell !== value.shell) onChange({ ...value, shell });
+  }
 
   function pickTheme(theme: ThemeName): void {
     if (theme !== value.theme) onChange({ ...value, theme });
@@ -63,6 +70,29 @@ export function AppearanceSettings({ value, onChange }: AppearanceSettingsProps)
       aria-label={appearanceLabels.title}
       data-testid={appearanceTestIds.root}
     >
+      <div className={styles['row']}>
+        <label htmlFor={shellId} className={styles['label']}>
+          {appearanceLabels.shell}
+        </label>
+        <select
+          id={shellId}
+          className={styles['select']}
+          value={value.shell}
+          aria-describedby={`${shellId}hint`}
+          data-testid={appearanceTestIds.shell}
+          onChange={pickShell}
+        >
+          {shellOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <small id={`${shellId}hint`} className={styles['hint']}>
+          {hintOf(shellOptions, value.shell)}
+        </small>
+      </div>
+
       <div className={styles['row']}>
         <span id={themeId} className={styles['label']}>
           {appearanceLabels.theme}

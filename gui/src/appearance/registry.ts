@@ -39,9 +39,12 @@ export const densities = [
   { id: 'compact', label: '紧凑', hint: '收窄边栏和行高，同屏显示更多内容。' },
 ] as const satisfies readonly RegistryEntry[];
 
-/** 骨架：导航、侧栏和内容区的排法。 */
+/** 骨架：导航、侧栏和内容区的排法。样式放在 layouts/shells/<编号>.css。 */
 export const shells = [
   { id: 'classic', label: '三栏', hint: '导航、列表和内容从左到右排列。' },
+  { id: 'side-right', label: '列表在右', hint: '导航在左，内容居中，列表放在右侧。' },
+  { id: 'top-nav', label: '顶部导航', hint: '导航横排在窗口顶部，下面是列表和内容。' },
+  { id: 'collapsible', label: '可收起列表', hint: '与三栏相同，列表可以收起，让内容占满。' },
 ] as const satisfies readonly RegistryEntry[];
 
 /** 单页配色：在皮肤之上按页面覆盖部分颜色。skin 表示不覆盖。 */

@@ -1,0 +1,86 @@
+/*
+ * 侧栏在右：导航在左，内容居中，列表放在右侧。窄窗时与官方三栏相同，侧栏与内容上下排列。
+ */
+body[data-shell='side-right'] {
+  & :where(#root, #root > *):has(> nav) {
+    grid-template-areas: 'nav content side';
+    grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--sidebar);
+    grid-template-rows: 100%;
+  }
+
+  & :where(#root, #root > *) > nav {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  & :where(#root, #root > *) > nav > :nth-last-child(1 of :is(button, a)):not(:first-child) {
+    margin-top: auto;
+  }
+
+  & :where(#root, #root > *) > nav > .connection .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* 分隔线换到侧栏左边。 */
+  & :where(#root, #root > *) > aside {
+    border-right: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  &[data-opens='side'] .back {
+    display: none;
+  }
+
+  @media (max-width: 900px) {
+    & :where(#root, #root > *):has(> nav) {
+      grid-template-columns: var(--rail-width) minmax(0, 1fr) min(var(--sidebar), 27vw);
+    }
+  }
+
+  @media (max-width: 680px) {
+    & :where(#root, #root > *):has(> nav) {
+      grid-template-areas:
+        'nav side'
+        'nav content';
+      grid-template-columns: var(--rail-width) minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+    }
+
+    & :where(#root, #root > *) > aside {
+      border-left: 0;
+    }
+
+    &[data-opens='side'] :where(#root, #root > *) > aside {
+      grid-row: 1 / -1;
+    }
+
+    &[data-opens='side']:not([data-chat='open']) :where(#root, #root > *) > main {
+      display: none;
+    }
+
+    &[data-chat='open'] :where(#root, #root > *) > aside {
+      display: none;
+    }
+
+    &[data-opens='side'] .back {
+      display: inline-flex;
+    }
+
+    &[data-opens='content'] :where(#root, #root > *) > aside {
+      flex-direction: row;
+    }
+
+    & .groups {
+      flex-direction: row;
+    }
+
+    & .groups > header {
+      display: none;
+    }
+  }
+}

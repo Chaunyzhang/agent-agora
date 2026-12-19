@@ -1,7 +1,7 @@
 /** 外观设置的中文文案与测试标签。不含 JSX，便于单独核对。 */
-import { densities, skins } from './registry.ts';
+import { densities, shells, skins } from './registry.ts';
 import type { RegistryEntry } from './registry.ts';
-import type { EffectChoice, LayoutName, PerformanceChoice, ThemeName } from './types.ts';
+import type { EffectChoice, LayoutName, PerformanceChoice, ShellName, ThemeName } from './types.ts';
 
 export interface AppearanceOption<T extends string> {
   readonly value: T;
@@ -11,8 +11,9 @@ export interface AppearanceOption<T extends string> {
 
 export const appearanceLabels = {
   title: '外观',
-  theme: '主题',
-  layout: '布局',
+  shell: '结构',
+  theme: '皮肤',
+  layout: '疏密',
   effect: '执行状态效果',
   performance: '性能偏好',
 } as const;
@@ -25,6 +26,8 @@ function optionsOf<T extends string>(entries: readonly (RegistryEntry & { readon
 export const themeOptions: readonly AppearanceOption<ThemeName>[] = optionsOf(skins);
 
 export const layoutOptions: readonly AppearanceOption<LayoutName>[] = optionsOf(densities);
+
+export const shellOptions: readonly AppearanceOption<ShellName>[] = optionsOf(shells);
 
 export const effectOptions: readonly AppearanceOption<EffectChoice>[] = [
   { value: 'auto', label: '自动', hint: '按性能偏好和设备实测选择，无法绘制时逐级回退。' },
@@ -43,6 +46,7 @@ export const performanceOptions: readonly AppearanceOption<PerformanceChoice>[] 
 /** 供窗口测试定位控件的稳定标签。 */
 export const appearanceTestIds = {
   root: 'appearance-settings',
+  shell: 'appearance-shell',
   theme: 'appearance-theme',
   layout: 'appearance-layout',
   effect: 'appearance-effect',

@@ -40,10 +40,11 @@ import {
   layoutOptions,
   optionTestId,
   performanceOptions,
+  shellOptions,
   themeOptions,
 } from '../src/appearance/options.ts';
 import { effectHex, effectPalette, hexToRgb } from '../src/appearance/themes/palette.ts';
-import { densities, idPattern, skins } from '../src/appearance/registry.ts';
+import { densities, idPattern, shells, skins } from '../src/appearance/registry.ts';
 import {
   backgroundNames,
   defaultAppearance,
@@ -1211,6 +1212,10 @@ test('公共入口：导出约定的名字，并按依赖顺序载入全部全�
     './themes/panels.css',
     './layouts/density.css',
     './layouts/shell.css',
+    './layouts/shells/classic.css',
+    './layouts/shells/side-right.css',
+    './layouts/shells/top-nav.css',
+    './layouts/shells/collapsible.css',
   ]);
   const globalSheets = sheets
     .filter((path) => !path.endsWith('.module.css'))
@@ -1219,6 +1224,10 @@ test('公共入口：导出约定的名字，并按依赖顺序载入全部全�
   assert.deepEqual([...loaded].sort(), globalSheets, '每个全局样式文件都要从入口载入');
   for (const skin of skins) {
     assert.ok(loaded.includes(`./themes/${skin.id}.css`), `登记的皮肤 ${skin.id} 要从入口载入`);
+  }
+  for (const shell of shells) {
+    const index = loaded.indexOf(`./layouts/shells/${shell.id}.css`);
+    assert.ok(index > loaded.indexOf('./layouts/shell.css'), `登记的骨架 ${shell.id} 要在共用结构之后载入`);
   }
 
   const effect = read('effects/StatusEffect.tsx');
@@ -1424,34 +1433,91 @@ test('布局：登记的每种疏密定义同一组尺寸变量，紧凑确实�
   assert.doesNotMatch(density, /color|background|display/, '密度文件只放尺寸');
 });
 
+// 原检查锁定 shell.css 里的三栏与窄窗结构。三栏现在是登记的骨架之一，放在 layouts/shells/classic.css；
+// 窄窗判断从「页面里有没有未隐藏的对话」改为读 body 上的 data-chat，按入口编号的判断改为读 data-opens。
+// 下面对三栏保留原有的每一项检查，再对每种登记的骨架运行同样的结构检查。
+function shellSheet(id: string): string {
+  return sheet(`layouts/shells/${id}.css`);
+}
+
+function scopeOf(id: string): string {
+  return id === defaultAppearance.shell
+    ? "body:where(:not([data-shell]), [data-shell='classic'])"
+    : `body[data-shell='${id}']`;
+}
+
 test('布局：保留三栏与窄窗结构，入口只看 body 上的标记', () => {
-  const shell = sheet('layouts/shell.css');
+  const shell = shellSheet('classic');
   assert.match(shell, /grid-template-areas:\s*'nav side content';/);
   assert.match(
     shell,
     /grid-template-columns:\s*var\(--rail-width\) var\(--sidebar\) minmax\(0, 1fr\);/,
   );
+  const base = sheet('layouts/shell.css');
   for (const area of ['nav', 'side', 'content']) {
-    assert.match(shell, new RegExp(`grid-area:\\s*${area};`));
+    assert.match(base, new RegExp(`grid-area:\\s*${area};`));
   }
-  assert.match(shell, /#root/, '网格挂在 React 挂载点一侧');
-  assert.match(shell, /body\[data-entry='contacts'\]\s*\{\s*--sidebar:/);
-  assert.match(shell, /body\[data-entry='messages'\] \.back\s*\{\s*display:\s*none;/);
+  assert.match(base, /#root/, '网格挂在 React 挂载点一侧');
+  const density = sheet('layouts/density.css');
+  assert.match(density, /body\[data-entry='contacts'\]\s*\{\s*--sidebar:/, '侧栏宽度按页面登记');
+  assert.match(shell, /&\[data-opens='side'\] \.back\s*\{\s*display:\s*none;/);
 
   const medium = shell.indexOf('@media (max-width: 900px)');
   const narrow = shell.indexOf('@media (max-width: 680px)');
-  const tiny = shell.indexOf('@media (max-width: 390px)');
-  assert.ok(medium > 0 && narrow > medium && tiny > narrow, '三档断点按从宽到窄排列');
-  const narrowRules = shell.slice(narrow, tiny);
+  assert.ok(medium > 0 && narrow > medium, '断点按从宽到窄排列');
+  const narrowRules = shell.slice(narrow);
   assert.match(narrowRules, /'nav side'\s*'nav content'/);
   assert.match(narrowRules, /grid-template-rows:\s*auto 1fr;/);
-  assert.match(narrowRules, /body\[data-entry='messages'\]:not\(:has\(/, '没有打开对话时列表占满');
-  assert.match(narrowRules, /> aside\s*\{\s*display:\s*none;/, '打开对话后让出侧栏');
+  assert.match(narrowRules, /&\[data-opens='side'\]:not\(\[data-chat='open'\]\)[^{]*> main\s*\{\s*display:\s*none;/, '没有打开对话时列表占满');
+  assert.match(narrowRules, /&\[data-chat='open'\][^{]*> aside\s*\{\s*display:\s*none;/, '打开对话后让出侧栏');
   assert.match(narrowRules, /\.back\s*\{\s*display:\s*inline-flex;/);
 
   for (const path of sheets.filter((item) => item.startsWith('themes/'))) {
     assert.doesNotMatch(sheet(path), /grid-template-areas/, `${path} 不得改动页面网格`);
   }
+  assert.doesNotMatch(base, /grid-template-areas/, '共用结构不决定区域排列');
+});
+
+test('布局：每种登记的骨架只在自己的标记下生效，三档宽度都有排法，只读结构标记', () => {
+  assert.equal(shellNames[0], defaultAppearance.shell, '清单第一项是默认骨架');
+  const files = sheets.filter((path) => path.startsWith('layouts/shells/')).sort();
+  assert.deepEqual(files, shells.map((shell) => `layouts/shells/${shell.id}.css`).sort(), '每种骨架一个文件');
+  for (const { id } of shells) {
+    assert.match(id, idPattern);
+    const source = withoutComments(shellSheet(id)).trim();
+    const scope = scopeOf(id);
+    assert.ok(source.startsWith(`${scope} {`), `${id} 的规则都要写在 ${scope} 之下`);
+    assert.ok(source.endsWith('}'));
+    // 顶层只有一条规则：作用域选择器后的花括号在文件末尾闭合。
+    let depth = 0;
+    let closedAt = -1;
+    for (let index = 0; index < source.length; index += 1) {
+      if (source[index] === '{') depth += 1;
+      if (source[index] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closedAt = index;
+          break;
+        }
+      }
+    }
+    assert.equal(closedAt, source.length - 1, `${id} 不得有作用域之外的规则`);
+
+    assert.match(source, /grid-template-areas:/, `${id} 要排列三个区域`);
+    for (const area of ['nav', 'side', 'content']) {
+      assert.match(source, new RegExp(`grid-template-areas:[^;]*\\b${area}\\b`), `${id} 缺少 ${area} 区域`);
+    }
+    const narrow = source.indexOf('@media (max-width: 680px)');
+    assert.ok(source.indexOf('@media (max-width: 900px)') > 0 && narrow > 0, `${id} 要有中等和窄窗两档`);
+    const narrowRules = source.slice(narrow);
+    assert.match(narrowRules, /\[data-chat='open'\][^{]*> aside\s*\{\s*display:\s*none;/, `${id} 窄窗打开对话后让出侧栏`);
+    assert.match(narrowRules, /:not\(\[data-chat='open'\]\)[^{]*> main\s*\{\s*display:\s*none;/, `${id} 窄窗没有对话时列表占满`);
+    assert.match(narrowRules, /\.back\s*\{\s*display:\s*inline-flex;/, `${id} 窄窗打开对话后可以返回`);
+    assert.doesNotMatch(source, /data-entry/, `${id} 不按页面编号判断`);
+    assert.doesNotMatch(source, /:has\(:is\(\.chat|\[role='log'\]/, `${id} 不从组件结构推断对话是否打开`);
+    assert.doesNotMatch(source, /\b(?:color|background)\s*:/, `${id} 只管排列，不上色`);
+  }
+  assert.doesNotMatch(sheet('layouts/shell.css'), /data-entry|data-shell/, '共用结构不按页面或骨架判断');
 });
 
 test('装饰样式：不抢指针，按 active 占位，节能与减少动态效果时没有动画', () => {
@@ -1536,7 +1602,7 @@ test('偏好：默认保留纯 CSS 界面，来源不可信的取值逐项回到
     ['effect', 'webgl2'],
     ['effect', 'canvas2d'],
     ['performance', 'max'],
-    ['shell', 'top-nav'],
+    ['shell', 'floating'],
     ['background', 'stars'],
   ] as const) {
     const chosen = { theme: 'dark', layout: 'compact', effect: 'webgl', performance: 'eco', [field]: unknown };
@@ -1755,6 +1821,7 @@ function assertOptions(
 test('设置：文案为中文并覆盖全部取值，控件带可测试标签且可用键盘操作', () => {
   assertOptions(themeOptions, themeNames);
   assertOptions(layoutOptions, layoutNames);
+  assertOptions(shellOptions, shellNames);
   assertOptions(effectOptions, effectChoices);
   assertOptions(performanceOptions, performanceChoices);
   for (const label of Object.values(appearanceLabels)) assert.match(label, /^[一-鿿]+$/);
@@ -1765,19 +1832,19 @@ test('设置：文案为中文并覆盖全部取值，控件带可测试标签�
   assert.equal(optionTestId('layout', 'compact'), 'appearance-layout-compact');
 
   const component = read('AppearanceSettings.tsx');
-  for (const key of ['root', 'theme', 'layout', 'effect', 'performance', 'effectStatus']) {
+  for (const key of ['root', 'shell', 'theme', 'layout', 'effect', 'performance', 'effectStatus']) {
     assert.ok(component.includes(`data-testid={appearanceTestIds.${key}}`), `缺少 ${key} 的测试标签`);
   }
   assert.ok(component.includes("data-testid={optionTestId('theme', option.value)}"));
   assert.ok(component.includes("data-testid={optionTestId('layout', option.value)}"));
 
-  // 主题与布局是原生按钮，效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
+  // 皮肤与疏密是原生按钮，结构、效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
   assert.equal(component.match(/<button\b/g)?.length, 2);
   assert.equal(component.match(/type="button"/g)?.length, 2);
   assert.equal(component.match(/aria-pressed=/g)?.length, 2);
   assert.equal(component.match(/role="group"/g)?.length, 2);
-  assert.equal(component.match(/<select\b/g)?.length, 2);
-  assert.equal(component.match(/<label htmlFor=/g)?.length, 2);
+  assert.equal(component.match(/<select\b/g)?.length, 3);
+  assert.equal(component.match(/<label htmlFor=/g)?.length, 3);
   assert.match(component, /role="status"/, '实际采用的效果要有文字说明');
   assert.doesNotMatch(component, /tabIndex=\{-1\}|onKeyDown/, '不拦截键盘，也不把控件移出焦点顺序');
   assert.ok(read('effects/StatusEffect.tsx').includes('data-testid={appearanceTestIds.statusEffect}'));

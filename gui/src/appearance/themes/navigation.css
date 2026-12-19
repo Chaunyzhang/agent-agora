@@ -128,10 +128,11 @@ aside .search {
   background: var(--active);
 }
 
-/* 侧栏底部的连接状态 */
+/* 导航栏里的连接状态。竖排导航只显示圆点，横排导航带文字。 */
 .source {
+  justify-content: center;
   gap: 6px;
-  padding: 12px 20px 16px;
+  padding: 10px 0 2px;
   color: var(--soft);
   font-size: 12px;
 }

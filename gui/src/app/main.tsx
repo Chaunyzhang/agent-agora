@@ -7,6 +7,7 @@ import { desktop } from "../desktop/client.ts";
 import { createOperations, createSessions, failureCode } from "../model/index.ts";
 import type { Turn } from "../model/index.ts";
 import { App } from "./App.tsx";
+import { pageCatalog, pageOf, pages } from "./pages.tsx";
 import { createPreferences } from "./preferences.ts";
 import { createRevision } from "./revision.ts";
 import { createView } from "./view.ts";
@@ -15,11 +16,10 @@ import { createWindowState } from "./window-state.ts";
 const mount = document.getElementById("root");
 if (!mount) throw new Error("页面缺少挂载点 #root");
 
-const state = createWindowState();
+const state = createWindowState(pages.map(page => page.id));
 const view = createView();
 const revision = createRevision();
-// 页面清单还没有登记视图，暂不保存按页面的选择。
-const preferences = createPreferences(desktop, {});
+const preferences = createPreferences(desktop, pageCatalog);
 // 恢复面板打开时在这里挂接观察者。模型收到请求进度后转给它，没有挂接时什么也不做。
 const observer = createRef<(turn: Turn) => void>();
 
@@ -36,20 +36,27 @@ function align(): void {
 
 function changed(): void {
   align();
+  mark();
   revision.bump();
 }
 
-// 入口、主题、布局和性能偏好标在 body 上，样式据此切换。取值变化的同时改写，不等页面重绘。
+// 页面、外观偏好和结构状态标在 body 上，样式据此切换。取值变化的同时改写，不等页面重绘。
+// 骨架只读这些标记：当前页面的对话列在哪里（opens）、是否打开着对话（chat）、侧栏是否收起（side）。
 function mark(): void {
   const { entry } = state.getSnapshot();
-  const { theme, layout, performance } = preferences.getSnapshot().appearance;
-  Object.assign(document.body.dataset, { entry, theme, layout, performance });
+  const { theme, layout, performance, shell } = preferences.getSnapshot().appearance;
+  const id = state.getSelectedId();
+  const chat = id !== null && sessions.contacts.has(id) ? "open" : "closed";
+  const { opens } = pageOf(entry);
+  const side = view.getSnapshot().sideCollapsed ? "collapsed" : "open";
+  Object.assign(document.body.dataset, { entry, theme, layout, performance, shell, opens, chat, side });
 }
 
 // 这几项先于页面订阅，同一次变化里它们先执行。
 state.subscribe(align);
 state.subscribe(mark);
 preferences.subscribe(mark);
+view.subscribe(mark);
 mark();
 
 // 首次绘制同步完成。页面载入结束时导航、连接状态和各入口的结构都已经在文档里。

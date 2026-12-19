@@ -1,4 +1,4 @@
-// 窗口里“当前打开了什么”：会话管理面板、本机接入窗口和通讯录分类。
+// 窗口里“当前打开了什么”：会话管理面板、本机接入窗口、通讯录分类和侧栏是否收起。
 // 与入口和选中项（window-state）分开保存，都不持有会话数据。
 // 各功能可能在点击里、也可能在请求返回后回调到这里。统一放在页面状态之外，
 // 同一轮里连续的几项变更由页面合并成一次绘制，不会出现只生效一半的中间画面。
@@ -14,6 +14,8 @@ export interface ViewSnapshot {
   readonly starredOnly: boolean;
   /** 每次选择分类加一，分类没变也算。列表据此清空筛选并回到顶部。 */
   readonly epoch: number;
+  /** 用户收起了侧栏。只有支持收起的骨架据此改变排法。 */
+  readonly sideCollapsed: boolean;
 }
 
 export interface View {
@@ -25,11 +27,14 @@ export interface View {
   closeCreate(): void;
   showLocal(open: boolean): void;
   chooseCategory(starredOnly: boolean): void;
+  toggleSide(): void;
   dispose(): void;
 }
 
 export function createView(): View {
-  let snapshot: ViewSnapshot = Object.freeze({ panel: null, localOpen: false, starredOnly: false, epoch: 0 });
+  let snapshot: ViewSnapshot = Object.freeze({
+    panel: null, localOpen: false, starredOnly: false, epoch: 0, sideCollapsed: false,
+  });
   const listeners = new Set<() => void>();
   let closed = false;
 
@@ -59,6 +64,9 @@ export function createView(): View {
     },
     chooseCategory(starredOnly) {
       publish({ starredOnly, epoch: snapshot.epoch + 1 });
+    },
+    toggleSide() {
+      publish({ sideCollapsed: !snapshot.sideCollapsed });
     },
     dispose() {
       closed = true;
