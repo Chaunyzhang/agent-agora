@@ -64,7 +64,7 @@
 
 ### 组织
 
-产品宿主通过 `organization` 提供组织，独立服务读取 `PRODUCT_ORGANIZATION` 中的同一个 JSON 对象。组织包含模板、部门树、成员和接力上限，启动时翻译成通信规则、协作许可和接力上限，与按同一张组织图手写的配置效果相同。省略时沿用原有配置。切换组织需重启后台，不写入数据库。
+产品宿主通过 `organization` 提供组织，独立服务读取 `PRODUCT_ORGANIZATION` 中的同一个 JSON 对象。组织包含模板、部门树、成员和撤下的方向，启动时只翻译成通信规则里的发现路径和发送路径，与按同一张组织图手写的通信规则效果相同。省略时沿用原有配置。切换组织需重启后台，不写入数据库。
 
 ```json
 {
@@ -78,14 +78,17 @@
     { "session_id": "B", "node": "eng", "lead": true },
     { "session_id": "C", "node": "eng" }
   ],
-  "peer_turns": 1
+  "withhold": [
+    { "from": "C", "to": "B", "action": "discover" }
+  ]
 }
 ```
 
 - `template` 为 `flat` 时成员两两互通，不能填部门、`node` 或 `lead`。为 `hierarchy` 时每位成员必须属于一个部门。同一部门内互通，上下级部门之间只由双方负责人相连。没有负责人的部门不与上下级相连。
-- 用户与每位成员双向可发、可见。能互通的方向都获得协作许可，实际触发次数受 `peer_turns` 约束，省略为 0，只投信不触发处理。组织之外的会话不在通信规则里，不能收发。
+- 用户与每位成员双向可发、可见。能互通的方向同时获得发现和发送路径。`withhold` 逐条撤下某个方向的 `discover` 或 `send`，其余三项不变。只能撤下模板本来给出的方向，撤下不存在或重复的方向报 `invalid_organization`。组织之外的会话不在通信规则里，不能收发。
+- 组织不产生执行许可和接力额度。执行许可仍只由 `PRODUCT_PEER_EXECUTION`（内嵌用 `peerExecution`）提供，省略时任何方向都不能触发对方执行。接力上限仍只由 `PRODUCT_PEER_TURNS`（内嵌用 `peerTurns`）提供。两者可以与组织同时配置，各自校验，修改额度或成员归属都不会新增执行许可。例如两人都能互发，只有 A 能触发 B，就在组织之外只授权 `[{"from":"A","to":"B"}]`。
 - 部门编号只用字母数字开头及字母数字、点、横线、下划线，至多 64 字符。名称 1 至 64 字。编号重复、上级不存在或成环、成员重复或不符合模板都报 `invalid_organization` 并拒绝启动。
-- 组织与 `HUBDEK_COMMUNICATION.rules`、`PRODUCT_PEER_EXECUTION`、`PRODUCT_PEER_TURNS` 或桌面受管协作同时提供时报 `invalid_configuration`，不合并。`HUBDEK_COMMUNICATION.clients` 可以同时使用。动作授权不由组织翻译，仍由 `HUBDEK_ACTIONS` 单独配置。
+- 组织与 `HUBDEK_COMMUNICATION.rules` 或桌面受管协作 `relayManagement` 同时提供时报 `invalid_configuration`，不合并。前者是同一项授权的第二个来源，后者尚未接入组织。`HUBDEK_COMMUNICATION.clients` 可以同时使用。动作授权不由组织翻译，仍由 `HUBDEK_ACTIONS` 单独配置。
 - `contacts` 返回 `organization: {template, nodes}`，`nodes` 每项含 `id, name, parent, order`，按上级和顺序排好。组织成员的联系人带 `node` 和 `lead`，平铺时 `node` 为 null。没有组织时这些字段都不出现。
 
 ### 自主通信

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { productClient } from "./client.mjs";
-import { organizationRelay, organizationRules, parseOrganization } from "./organization.ts";
+import { organizationRules, parseOrganization } from "./organization.ts";
 import { serveProduct } from "./server.ts";
 
 const peer = { adapter: "acp" as const, agent: "fixture", command: process.execPath,
@@ -65,13 +65,19 @@ const hierarchy = {
     { session_id: "C", node: "eng" },
     { session_id: "D", node: "ops", lead: true },
   ],
-  peer_turns: 1,
 };
 
-test("组织格式：编号重复、上级缺失或成环、成员与模板不符、多余字段和越界上限都拒绝", () => {
+test("组织格式：编号重复、上级缺失或成环、成员与模板不符、多余字段和撤下不存在的方向都拒绝", () => {
   const bad = [
     { ...hierarchy, extra: true },
-    { ...hierarchy, peer_turns: 33 },
+    // 组织不再携带接力上限，额度只由 peerTurns 提供。
+    { ...hierarchy, peer_turns: 1 },
+    // 只能撤下模板给出的方向：越级、组织之外、自己、未知动作、重复都拒绝。
+    { ...hierarchy, withhold: [{ from: "C", to: "A", action: "send" }] },
+    { ...hierarchy, withhold: [{ from: "A", to: "E", action: "send" }] },
+    { ...hierarchy, withhold: [{ from: "A", to: "A", action: "discover" }] },
+    { ...hierarchy, withhold: [{ from: "A", to: "B", action: "execute" }] },
+    { ...hierarchy, withhold: [{ from: "A", to: "B", action: "send" }, { from: "A", to: "B", action: "send" }] },
     { ...hierarchy, nodes: [...hierarchy.nodes, { id: "hq", name: "重复" }] },
     { ...hierarchy, nodes: [{ id: "x", name: "甲", parent: "y" }, { id: "y", name: "乙", parent: "x" }],
       members: [{ session_id: "A", node: "x" }] },
@@ -100,33 +106,51 @@ test("层级模板：同部门互通，上下级部门只由负责人相连，�
     { from: "C", discover: ["me", "B"], send: ["me", "B"] },
     { from: "D", discover: ["me", "A"], send: ["me", "A"] },
   ]);
-  assert.deepEqual(organizationRelay(org), { peerTurns: 1, peerExecution: [
-    { from: "A", to: "B" }, { from: "A", to: "D" }, { from: "B", to: "A" }, { from: "B", to: "C" },
-    { from: "C", to: "B" }, { from: "D", to: "A" },
-  ] });
-  // 平铺：两两互通，上限省略时为 0，只投信不触发处理。
+  // 原测试在这里断言“能互通的方向都获得执行许可”，即可发送即获执行权。复审 01 判定这是错误联动：
+  // 执行许可和接力上限不由组织产生，翻译结果里也没有这两项，改由 organization-matrix.test.ts 在服务层核对。
+  assert.deepEqual(Object.keys(org).sort(), ["members", "nodes", "paths", "template"]);
+  // 平铺：两两互通。
   const flat = parseOrganization({ template: "flat", members: [{ session_id: "B" }, { session_id: "A" }] });
   assert.deepEqual(organizationRules(flat, "me"), [
     { from: "me", discover: ["A", "B"], send: ["A", "B"] },
     { from: "A", discover: ["me", "B"], send: ["me", "B"] },
     { from: "B", discover: ["me", "A"], send: ["me", "A"] },
   ]);
-  assert.deepEqual(organizationRelay(flat), { peerTurns: 0,
-    peerExecution: [{ from: "A", to: "B" }, { from: "B", to: "A" }] });
 });
 
-test("组织与手写的通信规则、协作许可或接力上限同时提供时拒绝启动，不合并", async t => {
+test("撤下一个方向的发现或发送只影响该项，其余方向和动作不变", () => {
+  const org = parseOrganization({ ...hierarchy, withhold: [
+    { from: "A", to: "B", action: "discover" }, { from: "B", to: "C", action: "send" },
+  ] });
+  assert.deepEqual(organizationRules(org, "me"), [
+    { from: "me", discover: ["A", "B", "C", "D"], send: ["A", "B", "C", "D"] },
+    { from: "A", discover: ["me", "D"], send: ["me", "B", "D"] },
+    { from: "B", discover: ["me", "A", "C"], send: ["me", "A"] },
+    { from: "C", discover: ["me", "B"], send: ["me", "B"] },
+    { from: "D", discover: ["me", "A"], send: ["me", "A"] },
+  ]);
+});
+
+test("组织与手写通信规则或桌面受管协作同时提供时拒绝启动；执行许可和接力上限各自单独配置", async t => {
   const p = setup(t);
   await p.open();
   const a = await p.create("A");
   const organization = { template: "flat", members: [{ session_id: a.session_id }] };
-  for (const extra of [{ peerTurns: 0 }, { peerExecution: [] }, { communication: { rules: [] } },
-    { relayManagement: { binding: "b", manage() {} } }] as Partial<Options>[]) {
+  // 通信规则是同一项授权的第二个来源；桌面受管协作尚未接入组织。两者都明确拒绝，不合并。
+  for (const extra of [{ communication: { rules: [] } }, { relayManagement: { binding: "b", manage() {} } }] as
+    Partial<Options>[]) {
     await assert.rejects(p.open({ organization, ...extra }), /invalid_configuration/);
   }
   await assert.rejects(p.open({ organization: { template: "flat", members: [] } }), /invalid_organization/);
   // 只给读者或独立地址的通信配置可以和组织一起使用。
   await p.open({ organization, communication: { clients: [{ token: "reader-token", read: [a.session_id] }] } });
+  // 原测试把组织与执行许可、接力上限并存判为冲突。复审 01 要求这两项留在各自唯一的来源，现在可以并存，
+  // 格式错误仍按原来源的校验拒绝。
+  await p.open({ organization, peerTurns: 0, peerExecution: [], acpIsolationVerified: true });
+  await assert.rejects(p.open({ organization, peerTurns: 33, acpIsolationVerified: true }));
+  await assert.rejects(p.open({ organization, peerExecution: "some", acpIsolationVerified: true }));
+  // ACP 隔离条件不因组织放宽：正上限仍要求声明隔离。
+  await assert.rejects(p.open({ organization, peerTurns: 1 }), /acp_isolation_required/);
 });
 
 test("层级模板翻译出的配置与同内容手写配置效果一致：各方向权限、联系人和实际收发相同", async t => {
@@ -136,9 +160,10 @@ test("层级模板翻译出的配置与同内容手写配置效果一致：各�
     await p.create("E")];
   const all = [a, b, c, d, e];
   const id = (x: Contact) => x.session_id;
-  // 上限设为 0：比较各方向的协作许可，实际收发时不触发对方处理。
-  const organization = JSON.parse(JSON.stringify({ ...hierarchy, peer_turns: 0 }).replace(/"session_id":"([A-D])"/g,
+  const organization = JSON.parse(JSON.stringify(hierarchy).replace(/"session_id":"([A-D])"/g,
     (_, name: string) => `"session_id":"${id({ A: a, B: b, C: c, D: d }[name as "A"]!)}"`));
+  // 两边给同一份显式执行许可和上限 0：比较各方向权限时，组织不得多出或少掉任何执行许可。
+  const relay = { peerExecution: [{ from: id(a), to: id(b) }], peerTurns: 0 };
   // 不看模板、按同一张组织图手写的配置。E 不在组织里。
   const handwritten: Partial<Options> = {
     communication: { rules: [
@@ -148,8 +173,7 @@ test("层级模板翻译出的配置与同内容手写配置效果一致：各�
       { from: id(c), discover: ["me", id(b)], send: ["me", id(b)] },
       { from: id(d), discover: ["me", id(a)], send: [id(a), "me"] },
     ] },
-    peerExecution: [[a, b], [b, a], [a, d], [d, a], [b, c], [c, b]].map(([x, y]) => ({ from: id(x!), to: id(y!) })),
-    peerTurns: 0,
+    ...relay,
   };
   const common = { acpIsolationVerified: true };
 
@@ -179,7 +203,7 @@ test("层级模板翻译出的配置与同内容手写配置效果一致：各�
     };
   }
 
-  const viaTemplate = await observe({ organization });
+  const viaTemplate = await observe({ organization, ...relay });
   const viaHand = await observe(handwritten);
   assert.deepEqual(viaTemplate.pairs, viaHand.pairs);
   assert.deepEqual(viaTemplate.contacts, viaHand.contacts);
@@ -197,6 +221,10 @@ test("层级模板翻译出的配置与同内容手写配置效果一致：各�
     (viaTemplate.pairs[`${x.name}->${y.name}`] as { actions: { send: { path: boolean } } }).actions.send.path;
   assert.deepEqual([send(b, c), send(a, b), send(c, a), send(c, d), send(a, e), send(e, a)],
     [true, true, false, false, false, false]);
+  // 执行许可只有显式给出的 A→B；可发送的 B→A、B→C 都没有执行许可。
+  const execution = (x: Contact, y: Contact) =>
+    (viaTemplate.pairs[`${x.name}->${y.name}`] as { execution: { allowed: boolean } }).execution.allowed;
+  assert.deepEqual([execution(a, b), execution(b, a), execution(b, c), execution(a, d)], [true, false, false, false]);
 
   // 组织数据随联系人返回：部门树和每位成员的位置。组织之外的 E 没有位置。
   const { directory } = viaTemplate;

@@ -17,7 +17,7 @@ import { openChannel, openMail, type Mail } from "./mail.ts";
 import { conversations } from "./conversation.ts";
 import { key, ProductStore, type Letter } from "./store.ts";
 import { localWorkspaces, workspaceId, type WorkspaceEntry } from "./workspace.ts";
-import { organizationRelay, organizationRules, parseOrganization, placement } from "./organization.ts";
+import { organizationRules, parseOrganization, placement } from "./organization.ts";
 
 const text = z.string().min(1).refine(s => s.isWellFormed() && !s.includes("\0"));
 const request_id = text.max(256);
@@ -110,12 +110,12 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       Array.isArray(communication) || (communication.clients !== undefined && !Array.isArray(communication.clients)))) {
     throw new Error("invalid_communication");
   }
-  // One source per contract: an organization replaces hand-written rules and relay grants, never merges with them.
+  // One source per grant. An organization supplies discover and send paths only, so it replaces hand-written rules
+  // and never merges with them. Execution grants and the relay limit stay with peerExecution and peerTurns.
+  // The desktop relay manager is a separate path that is not wired to organizations, so the two are refused together.
   const organization = options.organization === undefined ? undefined : parseOrganization(options.organization);
-  if (organization) {
-    if (communication?.rules !== undefined || options.peerExecution !== undefined || options.peerTurns !== undefined ||
-        options.relayManagement !== undefined) throw new Error("invalid_configuration");
-    options = { ...options, ...organizationRelay(organization) };
+  if (organization && (communication?.rules !== undefined || options.relayManagement !== undefined)) {
+    throw new Error("invalid_configuration");
   }
   mkdirSync(directory, { mode: 0o700, recursive: true });
   const stat = lstatSync(directory);

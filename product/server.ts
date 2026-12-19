@@ -167,7 +167,7 @@ if (import.meta.main) {
       sessions: env.PRODUCT_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_SESSIONS),
       replySessions: env.PRODUCT_REPLY_SESSIONS === undefined ? undefined : JSON.parse(env.PRODUCT_REPLY_SESSIONS),
       peerExecution: env.PRODUCT_PEER_EXECUTION === undefined ? undefined : JSON.parse(env.PRODUCT_PEER_EXECUTION),
-      peerTurns: env.PRODUCT_PEER_TURNS === undefined ? undefined : Number(env.PRODUCT_PEER_TURNS),
+      peerTurns: env.PRODUCT_PEER_TURNS === undefined ? 0 : Number(env.PRODUCT_PEER_TURNS),
       organization: env.PRODUCT_ORGANIZATION === undefined ? undefined : JSON.parse(env.PRODUCT_ORGANIZATION),
       acpIsolationVerified: env.PRODUCT_ACP_ISOLATION_VERIFIED === "1",
       workspaces: env.PRODUCT_WORKSPACES === undefined ? undefined : JSON.parse(env.PRODUCT_WORKSPACES),
