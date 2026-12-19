@@ -1,6 +1,8 @@
 // 本机外观偏好。选择立即生效，读取和各次保存排成一队逐个执行。
 // 控制器保留最后一次可靠读取或成功保存的配置，用户的每次改动只记下实际改了的项，叠加在它上面显示和保存。
 // 读完之前做出的改动读完后再合并；某次保存失败只撤回那一次的改动，其他已确认的配置和更新的改动照常保留。
+// 读不到已有配置时不确认任何配置：改动在写入前再读一次，仍读不到就不保存，撤回这次改动并提示。
+// 保存结果只在改动之后没有出现新的提示事件时，才能显示自己的提示；回滚数据不受此限。
 // 偏好由主进程按格式校验并保存在本机，不经过产品服务。是否认识每个编号由外观模块按登记清单判断。
 // 这里不引用 React 和 DOM。
 import { copyAppearance, defaultAppearance, normalizeAppearance, sameAppearance } from "../appearance/index.ts";
@@ -32,10 +34,11 @@ export interface Preferences {
 }
 
 const notices = {
-  damaged: "已保存的外观偏好无法识别，当前使用默认外观。重新选择后会覆盖保存。",
+  damaged: "已保存的外观偏好无法识别，当前使用默认外观。读取恢复之前，改动不会保存，以免覆盖原有设置。",
   partial: "已保存的外观偏好中有几项无法识别，这几项已恢复默认，其余照常生效。重新选择后会覆盖保存。",
-  unread: "暂时无法读取外观偏好，当前使用默认外观。",
+  unread: "暂时无法读取外观偏好，当前使用默认外观。读取恢复之前，改动不会保存，以免覆盖原有设置。",
   unsaved: "外观偏好未能保存，刚才的改动已撤回。",
+  unconfirmed: "仍然读不到已保存的外观偏好，刚才的改动没有保存，已撤回，以免覆盖原有设置。",
   imageTooLarge: "图片超过 8 MB，请换一张。",
   imageUnsupported: "只支持 PNG、JPEG、GIF 和 WebP 图片。",
   imageUnsaved: "背景图片未能保存，聊天背景没有改变。",
@@ -61,6 +64,8 @@ const scalars = Object.keys(defaultAppearance).filter((field): field is Scalar =
 // 用户一次改动实际改了的项。页面内的视图和配色分开记。
 interface Change {
   readonly turn: number;
+  /** 做出改动时的提示事件序号。 */
+  readonly mark: number;
   readonly fields: Partial<Pick<Appearance, Scalar>>;
   readonly pages: Readonly<Record<string, Partial<PageLook>>>;
 }
@@ -72,11 +77,13 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
   const listeners = new Set<() => void>();
   // 读取和保存共用一条队列。前一项有了结果才开始下一项。
   let tail: Promise<void> = Promise.resolve();
-  // 最后一次可靠读取或成功保存的配置。读完之前为空，以默认外观为底。
+  // 最后一次可靠读取或成功保存的配置。读完之前和读不到时为空，显示以默认外观为底，保存前要再读。
   let confirmed: Appearance | null = null;
   // 尚未有保存结果的改动，按提出的先后排列。
   let pending: Change[] = [];
   let latest = 0;
+  // 提示事件序号：读取结果、选图错误和用户关闭提示各算一次。新的有效选择清除提示，不算在内。
+  let noticeEvents = 0;
   let started = false;
   let closed = false;
 
@@ -85,7 +92,7 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
     return Object.hasOwn(pages, page) ? pages[page] as PageLook : { view: catalog[page]?.[0] ?? "", palette: "skin" };
   }
 
-  function difference(turn: number, from: Appearance, to: Appearance): Change {
+  function difference(from: Appearance, to: Appearance): Pick<Change, "fields" | "pages"> {
     const fields: Partial<Pick<Appearance, Scalar>> = {};
     for (const field of scalars) if (to[field] !== from[field]) Object.assign(fields, { [field]: to[field] });
     const pages: Record<string, Partial<PageLook>> = {};
@@ -97,7 +104,7 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
       if (after.palette !== before.palette) look.palette = after.palette;
       if (Object.keys(look).length) pages[page] = look;
     }
-    return { turn, fields, pages };
+    return { fields, pages };
   }
 
   function apply(base: Appearance, changes: readonly Change[]): Appearance {
@@ -124,6 +131,32 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
     for (const listener of Array.from(listeners)) listener();
   }
 
+  // 由事件带来的提示，之前做出的改动从此无权再改提示。
+  function announce(notice: string, loaded = snapshot.loaded): void {
+    noticeEvents += 1;
+    publish(current(), notice, loaded);
+  }
+
+  // 撤回一次改动。之后出现过提示事件时只回滚数据，保留那条更新的提示。
+  function withdraw(change: Change, notice: string): void {
+    pending = pending.filter(one => one !== change);
+    publish(current(), change.mark === noticeEvents ? notice : snapshot.notice);
+  }
+
+  // 读取已有配置。读不到可用的配置时 stored 为空。
+  async function readStored(): Promise<{ stored?: Appearance; notice: string }> {
+    try {
+      const result = await api.readAppearance();
+      if (typeof result !== "object" || result === null || typeof result.value !== "object" ||
+        result.value === null) return { notice: notices.damaged };
+      // 逐项采用。不认识的项回到默认，其余照常生效，提示一次。
+      const { appearance, unrecognized } = normalizeAppearance(result.value, catalog);
+      return { stored: appearance, notice: unrecognized || result.dropped !== false ? notices.partial : "" };
+    } catch (error) {
+      return { notice: reason(error) === "appearance_unreadable" ? notices.damaged : notices.unread };
+    }
+  }
+
   const preferences: Preferences = {
     getSnapshot: () => snapshot,
     subscribe(listener) {
@@ -136,48 +169,47 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
       if (started) return tail;
       started = true;
       tail = tail.then(async () => {
-        let stored: Appearance | undefined;
-        let notice = "";
-        try {
-          const result = await api.readAppearance();
-          if (typeof result !== "object" || result === null || typeof result.value !== "object" ||
-            result.value === null) {
-            notice = notices.damaged;
-          } else {
-            // 逐项采用。不认识的项回到默认，其余照常生效，提示一次。
-            const { appearance, unrecognized } = normalizeAppearance(result.value, catalog);
-            stored = appearance;
-            if (unrecognized || result.dropped !== false) notice = notices.partial;
-          }
-        } catch (error) {
-          notice = reason(error) === "appearance_unreadable" ? notices.damaged : notices.unread;
-        }
-        // 读到的配置作为确认的底，读完前的改动叠加在上面。读取本身没有问题时，保留期间出现的提示。
-        confirmed = stored ?? copyAppearance(defaults);
-        publish(current(), notice || snapshot.notice, true);
+        const { stored, notice } = await readStored();
+        // 读到的配置作为确认的底，读完前的改动叠加在上面。读不到时仍不确认，显示先以默认外观为底。
+        confirmed = stored ?? null;
+        // 读取本身没有问题时，保留期间出现的提示。
+        if (notice) announce(notice, true);
+        else publish(current(), snapshot.notice, true);
       });
       return tail;
     },
     change(next) {
       if (closed || !complete(next, catalog)) return;
       const turn = ++latest;
-      pending.push(difference(turn, current(), next));
+      const change: Change = { turn, mark: noticeEvents, ...difference(current(), next) };
+      pending.push(change);
       // 新的有效选择取代之前的提示。
       publish(current(), "");
       tail = tail.then(async () => {
         if (closed) return;
+        let base = confirmed;
+        if (base === null) {
+          // 还没有确认过原配置：写入前再读一次。仍读不到时不保存，不重试。
+          const { stored, notice } = await readStored();
+          if (closed) return;
+          if (stored === undefined) {
+            withdraw(change, notices.unconfirmed);
+            return;
+          }
+          confirmed = base = stored;
+          publish(current(), notice && change.mark === noticeEvents ? notice : snapshot.notice);
+        }
         // 轮到保存时才组合：已确认的配置加上到这一次为止的改动。读完前的改动此时已有读取结果作底。
-        const value = apply(confirmed ?? defaults, pending.filter(change => change.turn <= turn));
+        const value = apply(base, pending.filter(one => one.turn <= turn));
         try {
           const saved = await api.saveAppearance(value);
           // 以主进程确认写入的内容为准，回执残缺时以发出的内容为准。回执只确认已落盘的数据，不改当前提示。
           confirmed = complete(saved, catalog) ? copyAppearance(saved) : value;
-          pending = pending.filter(change => change.turn > turn);
+          pending = pending.filter(one => one.turn > turn);
           publish(current(), snapshot.notice);
         } catch {
           // 只撤回这一次的改动。更早的改动已有结果，更晚的仍在排队。
-          pending = pending.filter(change => change.turn !== turn);
-          publish(current(), notices.unsaved);
+          withdraw(change, notices.unsaved);
         }
       });
     },
@@ -188,17 +220,17 @@ export function createPreferences(api: AppearanceApi, catalog: PageCatalog): Pre
         id = await api.pickBackground();
       } catch (error) {
         const code = reason(error);
-        publish(snapshot.appearance, code === "background_too_large" ? notices.imageTooLarge
+        announce(code === "background_too_large" ? notices.imageTooLarge
           : code === "background_unsupported" ? notices.imageUnsupported : notices.imageUnsaved);
         return;
       }
       if (id === null || closed) return;
       const next = { ...snapshot.appearance, background: id };
       if (complete(next, catalog)) preferences.change(next);
-      else publish(snapshot.appearance, notices.imageUnsaved);
+      else announce(notices.imageUnsaved);
     },
     dismiss() {
-      publish(snapshot.appearance, "");
+      announce("");
     },
     dispose() {
       closed = true;

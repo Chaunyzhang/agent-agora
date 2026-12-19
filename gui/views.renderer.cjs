@@ -4,7 +4,7 @@
 const { app, dialog, ipcMain } = require("electron");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const exercise = require("./window-fixture.cjs");
@@ -376,6 +376,97 @@ exercise(async op => {
   assert.deepEqual(await displayed(image), { theme: "dark", view: "cards", cards: 4 }, "读完后合并：只有皮肤变了");
   await reload();
   assert.deepEqual(await displayed(image), { theme: "dark", view: "cards", cards: 4 }, "再次重开后卡片和图片实际显示");
+
+  // 10：已有偏好暂时读不到。读到之前不确认任何配置，改动在写入前再读一次：读到了只叠加实际改动的项，
+  // 仍读不到就不调用保存，撤回这次改动并提示。只让偏好文件本身不可读，用户目录和背景目录照常可写。
+  const status = () => read(() => document.querySelector(".preferences > small[role='status']").textContent);
+  const layout = () => read(() => document.body.dataset.layout);
+  const unreadable = async () => {
+    chmodSync(file, 0);
+    await reload();
+    await until(() => document.body.dataset.preferences === "ready" && !document.querySelector("#notice").hidden);
+    return read(() => ({ theme: document.body.dataset.theme, background: document.body.dataset.background,
+      notice: document.querySelector("#notice").textContent }));
+  };
+  // 第一种：重载时读不到，进入 ready 后恢复可读，核对原文件仍完整，再只选紧凑。
+  const intact = saved();
+  const text = readFileSync(file, "utf8");
+  const blind = await unreadable();
+  assert.deepEqual([blind.theme, blind.background], ["light", "plain"], "读不到时先显示默认外观");
+  chmodSync(file, 0o600);
+  assert.equal(readFileSync(file, "utf8"), text, "原文件仍完整");
+  const compact = saves.length + 1;
+  await openSettings();
+  await click("[data-testid='appearance-layout-compact']");
+  const spaced = await written(compact);
+  await closeSettings();
+  console.log(JSON.stringify({ step: "unreadable-then-compact", receipt: spaced, disk: saved(), copy: existsSync(copy) }));
+  assert.deepEqual(saved(), { ...intact, layout: "compact" }, "恢复读取后只改间距：只有 layout 变为 compact");
+  assert.deepEqual({ version: 2, ...spaced }, { ...intact, layout: "compact" });
+  assert.ok(existsSync(copy), "背景副本仍在");
+  assert.deepEqual([await displayed(image), await layout()], [{ theme: "dark", view: "cards", cards: 4 }, "compact"],
+    "保存后实际显示卡片和背景图片");
+  await reload();
+  assert.deepEqual([await displayed(image), await layout()], [{ theme: "dark", view: "cards", cards: 4 }, "compact"],
+    "重开后实际显示卡片和背景图片");
+  // 第二种：仍不可读时尝试换皮肤。不调用保存，原文件和背景副本不变，明确提示。
+  // 恢复读取后只改通讯录配色：读不到时通讯录临时显示列表，合并后卡片视图仍在，暖纸不被带回。
+  const kept10 = saved();
+  const text10 = readFileSync(file, "utf8");
+  const still = await unreadable();
+  assert.deepEqual([still.theme, still.background], ["light", "plain"]);
+  assert.match(still.notice, /当前使用默认外观。读取恢复之前，改动不会保存/, "读不到时的提示与实际行为一致");
+  const sent = saves.length;
+  const reads10 = readsDone;
+  await openSettings();
+  await click("[data-testid='appearance-theme-sand']");
+  try {
+    await until(() => document.querySelector(".preferences > small[role='status']").textContent.includes("没有保存"));
+  } finally {
+    console.log(JSON.stringify({ step: "unreadable-change", saves: saves.length - sent, reads: readsDone - reads10 }));
+  }
+  assert.equal(saves.length, sent, "仍读不到时不调用保存");
+  assert.equal(readsDone - reads10, 1, "写入前再读了一次，没有重试");
+  assert.deepEqual(await read(() => ({ theme: document.body.dataset.theme, background: document.body.dataset.background })),
+    { theme: "light", background: "plain" }, "没保存的改动已撤回");
+  assert.match(await status(), /刚才的改动没有保存，已撤回/);
+  chmodSync(file, 0o600);
+  assert.equal(readFileSync(file, "utf8"), text10, "原文件内容不变");
+  assert.ok(existsSync(copy), "背景副本不变");
+  await closeSettings();
+  await click("#contacts");
+  await until(() => document.body.dataset.entry === "contacts" && document.querySelectorAll("#people .person").length === 4);
+  assert.equal(await read(() => document.querySelector("#directory").dataset.view), "list", "读不到时通讯录先显示默认视图");
+  const tinted = saves.length + 1;
+  await openSettings();
+  await read(() => {
+    const select = document.querySelector("[data-testid='appearance-palette']");
+    select.value = "mist";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await written(tinted);
+  await closeSettings();
+  const merged10 = { ...kept10, pages: { ...kept10.pages, contacts: { view: "cards", palette: "mist" } } };
+  assert.deepEqual(saved(), merged10, "恢复读取后正常保存，只改通讯录配色，之前没保存的暖纸不被带回");
+  const tint = () => read(() => document.body.dataset.palette);
+  assert.deepEqual([await read(() => document.querySelector("#directory").dataset.view), await tint()], ["cards", "mist"]);
+  await reload();
+  assert.deepEqual([await displayed(image), await layout(), await tint()],
+    [{ theme: "dark", view: "cards", cards: 4 }, "compact", "mist"], "重开后只保留成功的改动");
+  // 能逐项恢复的配置照常确认：只有皮肤认不出时，改间距照常保存，卡片、配色和背景编号保留，认不出的皮肤回到默认。
+  writeFileSync(file, JSON.stringify({ ...merged10, theme: "neon" }));
+  await reload();
+  await until(() => document.body.dataset.preferences === "ready");
+  assert.match(await status(), /有几项无法识别/);
+  const partial = saves.length + 1;
+  await openSettings();
+  await click("[data-testid='appearance-layout-standard']");
+  await written(partial);
+  await closeSettings();
+  assert.deepEqual(saved(), { ...merged10, theme: "light", layout: "standard" }, "逐项恢复的有效字段照常保留");
+  assert.ok(existsSync(copy), "背景副本仍在");
+  assert.deepEqual([await displayed(image), await layout(), await tint()],
+    [{ theme: "light", view: "cards", cards: 4 }, "standard", "mist"]);
 
   assert.deepEqual(writes, [], "切换视图不应产生任何产品写操作");
   console.log("通讯录列表与卡片视图经设置入口切换：同一份数据显示的状态一致，搜索词保留，只改本页记录，窄窗不溢出，重载后保留，产品写操作为零。");

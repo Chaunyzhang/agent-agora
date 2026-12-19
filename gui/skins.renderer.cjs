@@ -375,6 +375,36 @@ exercise(op => {
   const confirmed = saved();
   assert.deepEqual([confirmed.theme, confirmed.layout, confirmed.pages.contacts.view, confirmed.pages.messages.palette, confirmed.background],
     ["dark", "standard", "cards", "mist", third]);
+  // 11：较早的保存失败只撤回该次改动。回执交回之前出现了选图错误，或用户已关闭那条提示，失败回执都无权再改提示。
+  for (const after of ["image-error", "dismissed"]) {
+    const n = saves.length + 1;
+    receiptGate = gate();
+    chmodSync(profile, 0o500);
+    try {
+      await skin("sand");
+      await saveReached(n, entry => entry?.result !== undefined, "写完");
+    } finally {
+      chmodSync(profile, 0o700);
+    }
+    assert.deepEqual(saves[n - 1].result, { error: "appearance_unsaved" }, after + "：皮肤保存真实失败");
+    await invalid();
+    if (after === "dismissed") {
+      await click("#notice");
+      await until(() => document.querySelector("#notice").hidden);
+    }
+    receiptGate.open();
+    receiptGate = null;
+    await processed(n);
+    const state = { status: await status(), banner: await banner(), ...(await look()),
+      view: await read(() => document.querySelector("#directory").dataset.view), disk: saved() };
+    console.log(JSON.stringify({ step: "late-failure", after, ...state }));
+    const notice = after === "image-error" ? "只支持 PNG、JPEG、GIF 和 WebP 图片。" : "";
+    assert.deepEqual([state.status, state.banner], [notice, notice], after + "：旧的失败回执不得改动更新的提示");
+    assert.deepEqual([state.theme, state.background, state.view], ["dark", third, "cards"], after + "：失败的皮肤已撤回");
+    assert.deepEqual(state.disk, confirmed, after + "：磁盘和背景不受影响");
+  }
+  assert.equal(asked.length, 10);
+  // 没有较新操作时，单次保存失败仍显示失败提示并回滚（07 第二例）；之后的有效改动照常保存，重开只保留成功的改动。
   // 换皮肤时用户目录暂时只读，保存失败。失败回执扣到测试看到新皮肤之后再交回页面。
   const failed = saves.length + 1;
   receiptGate = gate();
