@@ -108,6 +108,72 @@ main .panel > header {
   width: clamp(96px, 14vw, 180px);
 }
 
+/* ---------- 通讯录卡片视图 ---------- */
+
+/* 与列表同一份数据、同样的类名，只是排成卡片。状态原因直接写在卡片上。 */
+.directory[data-view='cards'] .people {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  align-content: start;
+  gap: 12px;
+  padding: 4px var(--gutter) 16px;
+}
+
+.person.card {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--round-panel);
+  background: var(--paper);
+}
+
+.card .open {
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  padding: 18px 12px 14px;
+  border-radius: inherit;
+  white-space: normal;
+}
+
+.card .open strong {
+  max-width: 100%;
+}
+
+.card .open .status {
+  width: auto;
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 600;
+  background: var(--pale);
+}
+
+.cause {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.card .star {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
 /* 加入通信、控制等描边小按钮 */
 .power {
   min-width: 62px;

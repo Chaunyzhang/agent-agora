@@ -181,6 +181,8 @@ export interface Presence {
   running: boolean;
   /** 悬停说明。会话报告了错误时显示错误，否则与状态相同。 */
   title: string;
+  /** 状态之外的原因，例如工作区未确认或会话报告的错误。没有时为空串。 */
+  cause: string;
 }
 
 // 准备前的预占和管理操作也会产生 session_busy，不能据此认定已执行。
@@ -208,8 +210,8 @@ function contactLabel(item: Contact): string {
 }
 
 export function presence(item: Contact, online: boolean): Presence {
-  if (!online) return { label: "后台未连接", title: "后台未连接", running: false };
+  if (!online) return { label: "后台未连接", title: "后台未连接", running: false, cause: "" };
   const label = contactLabel(item);
-  const cause = lookup(workspaceBlocks, item.execution_blocked ?? item.blocked) || lookup(hints, item.error);
-  return { label, running: item.connected === true, title: join([label, cause]) };
+  const cause = lookup(workspaceBlocks, item.execution_blocked ?? item.blocked) || lookup(hints, item.error) || "";
+  return { label, running: item.connected === true, title: join([label, cause]), cause };
 }

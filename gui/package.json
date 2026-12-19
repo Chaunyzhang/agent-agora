@@ -18,7 +18,9 @@
     "pretest:shells": "npm run build",
     "test:shells": "electron shells.renderer.cjs",
     "pretest:skins": "npm run build",
-    "test:skins": "electron skins.renderer.cjs"
+    "test:skins": "electron skins.renderer.cjs",
+    "pretest:views": "npm run build",
+    "test:views": "electron views.renderer.cjs"
   },
   "dependencies": {
     "react": "^19.0.0",

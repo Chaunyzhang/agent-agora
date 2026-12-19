@@ -26,6 +26,8 @@ export interface ContactDirectoryProps {
   createTitle: string;
   /** 已连接且已有会话时，不再提示本机接入。 */
   localHidden: boolean;
+  /** 联系人的排法：list 逐行列出，cards 排成卡片。其他值按列表显示。换视图不清空搜索和筛选。 */
+  view: string;
   onOpen: (id: string) => void;
   onCreate: () => void;
   onLocal: () => void;
@@ -67,9 +69,31 @@ const PersonRow = memo(function PersonRow({ item, online, busy, onOpen, onManage
   );
 });
 
+// 卡片视图里的一位联系人。状态文字、连接色和星标与列表视图取自同一份规则，
+// 另外把状态原因直接写在卡片上，不必悬停查看。元素类名与列表视图相同，窗口测试和读屏按同样的方式定位。
+const PersonCard = memo(function PersonCard({ item, online, busy, onOpen, onManage }: RowProps): ReactElement {
+  const { label, running, title, cause } = presence(item, online);
+  const star = item.starred ? "取消星标" : "添加星标";
+  return (
+    <div className="person card" data-id={item.contact_id}>
+      <button type="button" className="open" onClick={() => onOpen(item.contact_id)}>
+        <span className="avatar" aria-hidden="true">{Array.from(item.name.trim())[0] ?? "?"}</span>
+        <strong>{item.name}</strong>
+        <Status label={label} running={running} title={title} />
+        {cause ? <small className="cause">{cause}</small> : null}
+      </button>
+      <button type="button" className="star square" aria-pressed={item.starred === true} title={star}
+        aria-label={`${star} ${item.name}`} disabled={!online || busy}
+        onClick={() => { void onManage("star", item); }}>
+        <Icon name="star" />
+      </button>
+    </div>
+  );
+});
+
 // 通讯录入口的内容区：当前分类下的联系人，可按名称搜索、按运行状态筛选。
 export const ContactDirectory = dormant(function ContactDirectory({
-  sessions, hidden, online, starredOnly, epoch, offline, createBlocked, createTitle, localHidden,
+  sessions, hidden, online, starredOnly, epoch, offline, createBlocked, createTitle, localHidden, view,
   onOpen, onCreate, onLocal,
 }: ContactDirectoryProps): ReactElement {
   const [stored, setStored] = useState<Filters>({ epoch, text: "", running: "" });
@@ -89,9 +113,11 @@ export const ContactDirectory = dormant(function ContactDirectory({
     if (running !== undefined) setStored(current => (current.running === running ? current : { ...current, running }));
   };
   useElementEvent(select, "change", pick);
+  const cards = view === "cards";
+  const Person = cards ? PersonCard : PersonRow;
 
   return (
-    <section id="directory" className="panel directory" hidden={hidden}>
+    <section id="directory" className="panel directory" data-view={cards ? "cards" : "list"} hidden={hidden}>
       <header>
         <h2 id="category">{starredOnly ? "星标联系人" : "全部联系人"}</h2>
         <button type="button" className="primary create" title={createTitle} disabled={createBlocked}
@@ -118,7 +144,7 @@ export const ContactDirectory = dormant(function ContactDirectory({
       <ScrollList id="people" className="people" shown={!hidden}
         scope={[epoch, starredOnly, filters.text.trim().toLowerCase(), wanted].join("\n")} empty={empty}>
         {matches.map(item => (
-          <PersonRow key={item.contact_id} item={item} online={online} busy={sessions.busy.has(item.contact_id)}
+          <Person key={item.contact_id} item={item} online={online} busy={sessions.busy.has(item.contact_id)}
             onOpen={onOpen} onManage={sessions.manage} />
         ))}
       </ScrollList>

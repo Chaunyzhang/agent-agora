@@ -156,12 +156,15 @@ export function App({ sessions, ops, state, view, preferences, revision, observe
     chatOpen: id === nav.entry && !!item,
     starredOnly: shown.starredOnly,
     epoch: shown.epoch,
-    view: look.appearance.pages[id]?.view ?? "",
+    view: look.appearance.pages[id]?.view ?? pageOf(id).views[0]?.id ?? "",
     openChat, create, openLocal, switchEntry, changeCategory,
   });
   const contexts = pages.map(page => ({ page, context: context(page.id), hidden: page.id !== nav.entry }));
   const active = pageOf(nav.entry);
-  const current = useMemo(() => ({ id: active.id, label: active.label, view: active.views[0] ?? "" }), [active]);
+  const current = useMemo(() => ({
+    id: active.id, label: active.label, view: active.views[0]?.id ?? "",
+    views: active.views.map(view => ({ value: view.id, label: view.label })),
+  }), [active]);
 
   return (
     <>

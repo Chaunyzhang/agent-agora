@@ -23,6 +23,7 @@ export const appearanceLabels = {
   theme: '皮肤',
   layout: '疏密',
   palette: '本页配色',
+  view: '本页视图',
   background: '聊天背景',
   image: '自己的图片',
   pickImage: '选择图片',
@@ -66,6 +67,7 @@ export const appearanceTestIds = {
   theme: 'appearance-theme',
   layout: 'appearance-layout',
   palette: 'appearance-palette',
+  view: 'appearance-view',
   background: 'appearance-background',
   pickImage: 'appearance-pick-image',
   effect: 'appearance-effect',
@@ -85,6 +87,11 @@ export const backgroundImageHint = '历史区下方显示你选的图片。';
 /** 本页配色的标签带上页面名称，例如「消息页配色」。 */
 export function paletteLabel(page: string): string {
   return page ? `${page}页配色` : appearanceLabels.palette;
+}
+
+/** 本页视图的标签带上页面名称，例如「通讯录页视图」。 */
+export function viewLabel(page: string): string {
+  return page ? `${page}页视图` : appearanceLabels.view;
 }
 
 export function hintOf<T extends string>(options: readonly AppearanceOption<T>[], value: T): string {

@@ -45,6 +45,7 @@ import {
   performanceOptions,
   shellOptions,
   themeOptions,
+  viewLabel,
 } from '../src/appearance/options.ts';
 import { effectHex, effectPalette, hexToRgb } from '../src/appearance/themes/palette.ts';
 import { backgrounds, densities, idPattern, palettes, shells, skins } from '../src/appearance/registry.ts';
@@ -1876,6 +1877,7 @@ test('设置：文案为中文并覆盖全部取值，控件带可测试标签�
   assertOptions(paletteOptions, paletteNames);
   assertOptions(backgroundOptions, backgroundNames);
   assert.equal(paletteLabel('消息'), '消息页配色');
+  assert.equal(viewLabel('通讯录'), '通讯录页视图');
   assertOptions(effectOptions, effectChoices);
   assertOptions(performanceOptions, performanceChoices);
   for (const label of Object.values(appearanceLabels)) assert.match(label, /^[一-鿿]+$/);
@@ -1886,20 +1888,20 @@ test('设置：文案为中文并覆盖全部取值，控件带可测试标签�
   assert.equal(optionTestId('layout', 'compact'), 'appearance-layout-compact');
 
   const component = read('AppearanceSettings.tsx');
-  for (const key of ['root', 'shell', 'theme', 'layout', 'palette', 'background', 'pickImage', 'effect', 'performance', 'effectStatus']) {
+  for (const key of ['root', 'shell', 'theme', 'layout', 'view', 'palette', 'background', 'pickImage', 'effect', 'performance', 'effectStatus']) {
     assert.ok(component.includes(`data-testid={appearanceTestIds.${key}}`), `缺少 ${key} 的测试标签`);
   }
   assert.ok(component.includes("data-testid={optionTestId('theme', option.value)}"));
   assert.ok(component.includes("data-testid={optionTestId('layout', option.value)}"));
 
-  // 皮肤与疏密是原生按钮，结构、本页配色、聊天背景、效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
+  // 皮肤与疏密是原生按钮，结构、本页视图、本页配色、聊天背景、效果与性能是带标签的原生下拉框，键盘行为交给浏览器。
   // 第三个按钮是选择背景图片。
   assert.equal(component.match(/<button\b/g)?.length, 3);
   assert.equal(component.match(/type="button"/g)?.length, 3);
   assert.equal(component.match(/aria-pressed=/g)?.length, 2);
   assert.equal(component.match(/role="group"/g)?.length, 2);
-  assert.equal(component.match(/<select\b/g)?.length, 5);
-  assert.equal(component.match(/<label htmlFor=/g)?.length, 5);
+  assert.equal(component.match(/<select\b/g)?.length, 6);
+  assert.equal(component.match(/<label htmlFor=/g)?.length, 6);
   assert.match(component, /role="status"/, '实际采用的效果要有文字说明');
   assert.doesNotMatch(component, /tabIndex=\{-1\}|onKeyDown/, '不拦截键盘，也不把控件移出焦点顺序');
   assert.ok(read('effects/StatusEffect.tsx').includes('data-testid={appearanceTestIds.statusEffect}'));

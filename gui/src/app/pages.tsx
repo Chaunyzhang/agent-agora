@@ -23,13 +23,19 @@ export interface PageContext {
   chatOpen: boolean;
   starredOnly: boolean;
   epoch: number;
-  /** 本页面当前采用的视图编号。 */
+  /** 本页面当前采用的视图编号。没有保存过选择时是本页面的默认视图。 */
   view: string;
   openChat(id: string): void;
   create(): void;
   openLocal(): void;
   switchEntry(entry: string): void;
   changeCategory(starredOnly: boolean): void;
+}
+
+/** 页面登记的一种视图。同一页面的各种视图显示同一份数据，只是排法不同。 */
+export interface PageView {
+  readonly id: string;
+  readonly label: string;
 }
 
 export interface PageDefinition {
@@ -41,8 +47,8 @@ export interface PageDefinition {
    * content：内容区列出，对话打开后盖住列表，需要返回按钮。骨架据此决定返回按钮和窄窗排法。
    */
   readonly opens: "side" | "content";
-  /** 本页面登记的视图编号，第一项是默认视图。 */
-  readonly views: readonly string[];
+  /** 本页面登记的视图，第一项是默认视图。登记多项时，设置里出现本页视图选择。 */
+  readonly views: readonly PageView[];
   side(context: PageContext, hidden: boolean): ReactNode;
   content(context: PageContext, hidden: boolean): ReactNode;
 }
@@ -56,7 +62,7 @@ export const pages: readonly PageDefinition[] = [
     label: "消息",
     icon: "bubble",
     opens: "side",
-    views: ["list"],
+    views: [{ id: "list", label: "列表" }],
     side: (c, hidden) => (
       <Messages sessions={c.sessions} hidden={hidden} online={c.online} selectedId={c.selectedId}
         offline={c.connection} createBlocked={c.createBlocked} createTitle={c.createTitle}
@@ -72,7 +78,7 @@ export const pages: readonly PageDefinition[] = [
     label: "通讯录",
     icon: "book",
     opens: "content",
-    views: ["list"],
+    views: [{ id: "list", label: "列表" }, { id: "cards", label: "卡片" }],
     side: (c, hidden) => (
       <ContactGroups sessions={c.sessions} hidden={hidden} starredOnly={c.starredOnly}
         onCategory={c.changeCategory} />
@@ -80,15 +86,15 @@ export const pages: readonly PageDefinition[] = [
     content: (c, hidden) => (
       <ContactDirectory sessions={c.sessions} hidden={hidden || c.chatOpen} online={c.online}
         starredOnly={c.starredOnly} epoch={c.epoch} offline={c.connection} createBlocked={c.createBlocked}
-        createTitle={c.createTitle} localHidden={c.localHidden} onOpen={c.openChat} onCreate={c.create}
-        onLocal={c.openLocal} />
+        createTitle={c.createTitle} localHidden={c.localHidden} view={c.view} onOpen={c.openChat}
+        onCreate={c.create} onLocal={c.openLocal} />
     ),
   },
 ];
 
 /** 每个页面登记的视图，交给外观偏好判断按页面保存的选择。 */
 export const pageCatalog: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
-  pages.map(page => [page.id, page.views]),
+  pages.map(page => [page.id, page.views.map(view => view.id)]),
 );
 
 export function pageOf(id: string): PageDefinition {
