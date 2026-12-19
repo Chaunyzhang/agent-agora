@@ -17,7 +17,7 @@ import { openChannel, openMail, type Mail } from "./mail.ts";
 import { conversations } from "./conversation.ts";
 import { key, ProductStore, type Letter } from "./store.ts";
 import { localWorkspaces, workspaceId, type WorkspaceEntry } from "./workspace.ts";
-import { organizationRules, parseOrganization, placement } from "./organization.ts";
+import { organizationRules, parseOrganization, placement, visibleNodes } from "./organization.ts";
 
 const text = z.string().min(1).refine(s => s.isWellFormed() && !s.includes("\0"));
 const request_id = text.max(256);
@@ -361,7 +361,8 @@ export async function startProduct(options: Options, emit: (event: object) => vo
       switch (op.action) {
         case "contacts":
           return { contacts: app.list().filter(row => known.has(row.session_id)).map(contact), profiles,
-            ...(organization && { organization: { template: organization.template, nodes: organization.nodes } }),
+            ...(organization && { organization: { template: organization.template,
+              nodes: visibleNodes(organization, !!scope, visible) } }),
             ...(scope ? {} : { policy: { ...relayStatus(), interaction:rules.settings,
               reply_restricted: !!replySessions || !!grants, actions_restricted: !!grants,
               sharing_configured: [...directoryOptions.defaults.keys()] } }) };

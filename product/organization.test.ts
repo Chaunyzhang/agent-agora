@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { productClient } from "./client.mjs";
-import { organizationRules, parseOrganization } from "./organization.ts";
+import { organizationRules, parseOrganization, visibleNodes } from "./organization.ts";
 import { serveProduct } from "./server.ts";
 
 const peer = { adapter: "acp" as const, agent: "fixture", command: process.execPath,
@@ -131,6 +131,30 @@ test("撤下一个方向的发现或发送只影响该项，其余方向和动�
   ]);
 });
 
+test("受限范围的部门树：只给可见成员所在部门及其上级，空范围为空，不限范围给全部", () => {
+  const org = parseOrganization({ template: "hierarchy",
+    nodes: [
+      { id: "hq", name: "总部" },
+      { id: "eng", name: "研发部", parent: "hq", order: 1 },
+      { id: "web", name: "前端组", parent: "eng", order: 1 },
+      { id: "app", name: "客户端组", parent: "eng", order: 2 },
+      { id: "secret", name: "保密部", parent: "hq", order: 2 },
+    ],
+    members: [
+      { session_id: "A", node: "web" }, { session_id: "B", node: "app" }, { session_id: "S", node: "secret" },
+    ] });
+  const ids = (limited: boolean, visible: string[]) =>
+    visibleNodes(org, limited, session => visible.includes(session)).map(node => node.id);
+  // 原有排序：按上级编号、顺序、编号。
+  assert.deepEqual(ids(false, []), ["hq", "web", "app", "eng", "secret"]);
+  assert.deepEqual(ids(true, ["A"]), ["hq", "web", "eng"]);
+  // 两人共用上级时上级只出现一次，兄弟部门各自保留。
+  assert.deepEqual(ids(true, ["A", "B"]), ["hq", "web", "app", "eng"]);
+  assert.deepEqual(ids(true, []), []);
+  // 可见但不在组织里的会话不带出任何部门。
+  assert.deepEqual(ids(true, ["outsider"]), []);
+});
+
 test("组织与手写通信规则或桌面受管协作同时提供时拒绝启动；执行许可和接力上限各自单独配置", async t => {
   const p = setup(t);
   await p.open();
@@ -237,4 +261,63 @@ test("层级模板翻译出的配置与同内容手写配置效果一致：各�
   assert.deepEqual(place, { A: ["hq", true], B: ["eng", true], C: ["eng", false], D: ["ops", true],
     E: [undefined, undefined] });
   assert.equal(viaHand.directory.organization, undefined, "手写配置不产生组织数据");
+});
+
+test("受限会话范围的联系人只带范围内成员所在部门及其上级，不扩大联系人和管理权限", async t => {
+  const p = setup(t);
+  await p.open();
+  const [a, b, s, o] = [await p.create("A"), await p.create("B"), await p.create("S"), await p.create("O")];
+  const organization = { template: "hierarchy",
+    nodes: [
+      { id: "hq", name: "总部" },
+      { id: "eng", name: "研发部", parent: "hq", order: 1 },
+      { id: "web", name: "前端组", parent: "eng", order: 1 },
+      { id: "app", name: "客户端组", parent: "eng", order: 2 },
+      { id: "secret", name: "保密部", parent: "hq", order: 2 },
+    ],
+    members: [
+      { session_id: a.session_id, node: "web" }, { session_id: b.session_id, node: "app" },
+      { session_id: s.session_id, node: "secret", lead: true },
+    ] };
+  const node = (id: string, name: string, parent: string | null, order: number) => ({ id, name, parent, order });
+  const hq = node("hq", "总部", null, 0), eng = node("eng", "研发部", "hq", 1), web = node("web", "前端组", "eng", 1),
+    app = node("app", "客户端组", "eng", 2), secret = node("secret", "保密部", "hq", 2);
+  async function view(sessions?: Contact[]) {
+    await p.open({ organization, ...(sessions && { sessions: sessions.map(one => one.session_id) }) });
+    return p.call({ action: "contacts" });
+  }
+  const names = (result: { contacts: Contact[] }) => result.contacts.map(one => one.name).sort();
+  // 原始返回里不得出现范围外部门的编号、名称或层级。
+  const absent = (result: object, ...hidden: { id: string; name: string }[]) => {
+    const raw = JSON.stringify(result);
+    for (const one of hidden) {
+      assert.equal(raw.includes(`"${one.id}"`), false, one.id);
+      assert.equal(raw.includes(one.name), false, one.name);
+    }
+  };
+
+  const onlyA = await view([a]);
+  assert.deepEqual(names(onlyA), ["A"]);
+  assert.deepEqual(onlyA.organization, { template: "hierarchy", nodes: [hq, web, eng] });
+  absent(onlyA, app, secret);
+  // 两人共用上级时上级只出现一次。
+  const both = await view([a, b]);
+  assert.deepEqual(names(both), ["A", "B"]);
+  assert.deepEqual(both.organization.nodes, [hq, web, app, eng]);
+  absent(both, secret);
+  // 空范围和只有组织外会话时不返回任何部门。
+  const none = await view([]);
+  assert.deepEqual([names(none), none.organization], [[], { template: "hierarchy", nodes: [] }]);
+  absent(none, hq, eng, web, app, secret);
+  const outsider = await view([o]);
+  assert.deepEqual([names(outsider), outsider.organization.nodes], [["O"], []]);
+  // 受限时仍不提供启动配置和管理策略，画部门树不扩大权限。
+  for (const result of [onlyA, both, none, outsider]) {
+    assert.deepEqual([result.profiles, result.policy], [[], undefined]);
+  }
+  // 不限范围：完整目录和管理策略不变。
+  const full = await view();
+  assert.deepEqual(names(full), ["A", "B", "O", "S"]);
+  assert.deepEqual(full.organization.nodes, [hq, web, app, eng, secret]);
+  assert.ok(full.policy);
 });

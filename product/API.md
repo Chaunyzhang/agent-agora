@@ -89,7 +89,7 @@
 - 组织不产生执行许可和接力额度。执行许可仍只由 `PRODUCT_PEER_EXECUTION`（内嵌用 `peerExecution`）提供，省略时任何方向都不能触发对方执行。接力上限仍只由 `PRODUCT_PEER_TURNS`（内嵌用 `peerTurns`）提供。两者可以与组织同时配置，各自校验，修改额度或成员归属都不会新增执行许可。例如两人都能互发，只有 A 能触发 B，就在组织之外只授权 `[{"from":"A","to":"B"}]`。
 - 部门编号只用字母数字开头及字母数字、点、横线、下划线，至多 64 字符。名称 1 至 64 字。编号重复、上级不存在或成环、成员重复或不符合模板都报 `invalid_organization` 并拒绝启动。
 - 组织与 `HUBDEK_COMMUNICATION.rules` 或桌面受管协作 `relayManagement` 同时提供时报 `invalid_configuration`，不合并。前者是同一项授权的第二个来源，后者尚未接入组织。`HUBDEK_COMMUNICATION.clients` 可以同时使用。动作授权不由组织翻译，仍由 `HUBDEK_ACTIONS` 单独配置。
-- `contacts` 返回 `organization: {template, nodes}`，`nodes` 每项含 `id, name, parent, order`，按上级和顺序排好。组织成员的联系人带 `node` 和 `lead`，平铺时 `node` 为 null。没有组织时这些字段都不出现。
+- `contacts` 返回 `organization: {template, nodes}`，`nodes` 每项含 `id, name, parent, order`，按上级和顺序排好。不限会话范围时返回全部部门。用 `PRODUCT_SESSIONS` 限定范围时只返回范围内联系人所在的部门及其上级，范围内没有联系人时为空数组，范围外部门的编号、名称和层级都不返回。组织成员的联系人带 `node` 和 `lead`，平铺时 `node` 为 null。没有组织时这些字段都不出现。
 
 ### 自主通信
 

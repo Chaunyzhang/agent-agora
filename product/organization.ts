@@ -113,6 +113,21 @@ export function organizationRules(org: Organization, owner: string) {
   return rules;
 }
 
+/**
+ * 交给某个客户端的部门树。不限范围时返回全部部门；限定范围时只返回可见成员所在的部门及其上级，保持原顺序。
+ * 范围内没有成员时为空。
+ */
+export function visibleNodes(org: Organization, limited: boolean, visible: (session: string) => boolean) {
+  if (!limited) return org.nodes;
+  const parentOf = new Map(org.nodes.map(node => [node.id, node.parent]));
+  const keep = new Set<string>();
+  for (const [session, { node }] of org.members) {
+    if (!visible(session)) continue;
+    for (let at = node; at !== null && !keep.has(at); at = parentOf.get(at) ?? null) keep.add(at);
+  }
+  return org.nodes.filter(node => keep.has(node.id));
+}
+
 /** 联系人上显示的位置。不在组织里的会话没有这两项。 */
 export function placement(org: Organization | undefined, session: string) {
   const member = org?.members.get(session);
