@@ -115,6 +115,7 @@ exercise(op => {
   assert.equal(await read(() => document.querySelector("[data-testid='appearance-palette']").value), "skin");
   await click("#messages");
   await until(() => document.body.dataset.palette === "mist");
+  await until(() => document.querySelector('.conversation[data-id="c0"]')?.offsetWidth > 0);
   await click('.conversation[data-id="c0"]');
   await until(() => document.body.dataset.chat === "open" && !!document.querySelector("#draft"));
   await read(() => {
@@ -192,6 +193,8 @@ exercise(op => {
   await until(expected => document.body.dataset.background === expected, id);
   assert.deepEqual(await read(() => ({ theme: document.body.dataset.theme, palette: document.body.dataset.palette })),
     { theme: "dark", palette: "mist" });
+  // 外观偏好和会话列表分别读取，先到的一方不代表另一方已经显示。
+  await until(() => document.querySelector('.conversation[data-id="c0"]')?.offsetWidth > 0);
   await click('.conversation[data-id="c0"]');
   await until(() => {
     const image = document.querySelector("#chat > img.backdrop");

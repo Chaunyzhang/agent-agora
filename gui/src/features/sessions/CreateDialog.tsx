@@ -5,7 +5,7 @@ import type { WorkspaceAddition } from "../../model/index.ts";
 import { useElementEvent } from "../../ui/useElementEvent.ts";
 import { pick, selectedValue, settle, useBoard, useLatest, useSelection } from "./shared.ts";
 import type { Choice, Operations, PanelHandle, Sessions } from "./shared.ts";
-import { workspaceProblem, workspaceStatus } from "./workspaces.ts";
+import { workspaceProblem, workspaceStatus } from "../../model/index.ts";
 
 interface Props {
   sessions: Pick<Sessions, "contacts" | "profiles" | "connection" | "create">;

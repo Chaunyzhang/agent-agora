@@ -2,7 +2,7 @@ import { memo } from "react";
 import type { ReactElement } from "react";
 import type { ActivityEntry, Message, PeerLink } from "../../model/index.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
-import type { CancelAction } from "./receipt.ts";
+import type { CancelAction } from "../../model/index.ts";
 
 // 历史里的每一行都是 article[data-id]，按消息编号复用。
 // 状态推送和流式预览到达时原有的行不重建，展开的折叠、选中的文字和焦点都留在原处。

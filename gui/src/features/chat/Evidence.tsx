@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import type { RequestActivity } from "../../model/index.ts";
-import { evidenceView } from "./evidence.ts";
+import { evidenceView } from "../../model/index.ts";
 import styles from "./Evidence.module.css";
 
 export interface EvidenceProps {

@@ -21,6 +21,22 @@ export type {
 
 export { failureCode } from "./failure.ts";
 
+// 各种视图共用的规则。组件只负责绘制，判断都在这里。
+export { directoryView } from "./rules/directory.ts";
+export type { DirectoryQuery, DirectoryView } from "./rules/directory.ts";
+export { evidenceView } from "./rules/evidence.ts";
+export type { EvidenceView } from "./rules/evidence.ts";
+export { executing } from "./rules/execution.ts";
+export { sendPlan } from "./rules/delivery.ts";
+export type { SendPlan } from "./rules/delivery.ts";
+export { cancelAction, peerLabel, stampLabel } from "./rules/receipt.ts";
+export type { CancelAction } from "./rules/receipt.ts";
+export {
+  changeProblem, commit, display, facts, flag, hasVersion, managedHost, readOnlyReason,
+} from "./rules/permissions.ts";
+export type { Fact } from "./rules/permissions.ts";
+export { workspaceProblem, workspaceStatus, workspaceSummary } from "./rules/workspaces.ts";
+
 // 页面用到的数据形状。功能模块不直接导入 desktop 目录。
 export type {
   ActivityAttempt, Appearance, AppearanceId, AppearancePage, StoredAppearance,

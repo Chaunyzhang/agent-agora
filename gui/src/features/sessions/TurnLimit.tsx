@@ -2,7 +2,7 @@ import { useImperativeHandle, useRef } from "react";
 import type { ReactNode, Ref } from "react";
 import type { LocalHost, Policy } from "../../model/index.ts";
 import { useElementEvent } from "../../ui/useElementEvent.ts";
-import { changeProblem, commit, hasVersion, managedHost } from "./permission-rules.ts";
+import { changeProblem, commit, hasVersion, managedHost } from "../../model/index.ts";
 import { settle, useBoard, useLatest } from "./shared.ts";
 import type { Operations } from "./shared.ts";
 

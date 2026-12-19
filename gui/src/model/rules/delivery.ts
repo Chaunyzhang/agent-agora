@@ -1,5 +1,6 @@
-import { deliveryHint, hint, queueHint } from "../../model/index.ts";
-import type { Contact, Draft } from "../../model/index.ts";
+import type { Contact } from "../../desktop/contract.ts";
+import { deliveryHint, hint, queueHint } from "../labels.ts";
+import type { Draft } from "../sessions.ts";
 
 /** 输入区此刻显示的内容，也是按钮和回车提交时采用的保存方式。 */
 export interface SendPlan {

@@ -4,7 +4,7 @@ import type { Appearance } from "../../appearance/index.ts";
 import type { Contact } from "../../model/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { presence } from "../../model/index.ts";
-import { executing } from "./presence.ts";
+import { executing } from "../../model/index.ts";
 import type { Sessions } from "./types.ts";
 
 export interface HeaderProps {

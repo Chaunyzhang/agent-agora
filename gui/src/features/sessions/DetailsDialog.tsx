@@ -5,7 +5,7 @@ import type { Contact, SessionInspection, SessionSettings, SessionSettingsPatch 
 import { useElementEvent } from "../../ui/useElementEvent.ts";
 import { pick, settle, useBoard, useLatest } from "./shared.ts";
 import type { Operations, PanelHandle, Sessions } from "./shared.ts";
-import { workspaceSummary } from "./workspaces.ts";
+import { workspaceSummary } from "../../model/index.ts";
 
 const risks = {
   session_busy: "会话忙碌，空闲后请重新读取", session_uncertain: "会话状态待核实",

@@ -1,6 +1,6 @@
 import { memo, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { presence } from "../../model/index.ts";
+import { directoryView, presence } from "../../model/index.ts";
 import type { Contact, createSessions } from "../../model/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { ScrollList } from "../../ui/ScrollList.tsx";
@@ -79,13 +79,9 @@ export const ContactDirectory = dormant(function ContactDirectory({
     filters = { epoch, text: "", running: "" };
     setStored(filters);
   }
-  const query = filters.text.trim().toLowerCase();
   const wanted = filters.running;
-  const matches = Array.from(sessions.contacts.values()).filter(item =>
-    (!starredOnly || item.starred) && item.name.toLowerCase().includes(query) &&
-    (!wanted || item.connected === (wanted === "running")));
-  const empty = !online ? offline : query || wanted ? "没有匹配的联系人" :
-    starredOnly ? "暂无星标联系人" : "暂无联系人";
+  const { matches, empty } = directoryView(sessions.contacts.values(),
+    { starredOnly, text: filters.text, running: wanted, online, offline });
   // 筛选值从元素上读。真实选择和脚本改值后派发的 change（无论是否冒泡）都走同一条路。
   const select = useRef<HTMLSelectElement>(null);
   const pick = (): void => {
@@ -120,7 +116,7 @@ export const ContactDirectory = dormant(function ContactDirectory({
         本机接入与诊断
       </button>
       <ScrollList id="people" className="people" shown={!hidden}
-        scope={[epoch, starredOnly, query, wanted].join("\n")} empty={matches.length ? undefined : empty}>
+        scope={[epoch, starredOnly, filters.text.trim().toLowerCase(), wanted].join("\n")} empty={empty}>
         {matches.map(item => (
           <PersonRow key={item.contact_id} item={item} online={online} busy={sessions.busy.has(item.contact_id)}
             onOpen={onOpen} onManage={sessions.manage} />

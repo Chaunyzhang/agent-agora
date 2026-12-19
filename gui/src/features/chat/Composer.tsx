@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import type { Contact } from "../../model/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useElementEvent } from "../../ui/useElementEvent.ts";
-import { sendPlan } from "./delivery.ts";
+import { sendPlan } from "../../model/index.ts";
 import type { Sessions } from "./types.ts";
 
 export interface ComposerProps {

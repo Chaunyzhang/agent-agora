@@ -1,4 +1,4 @@
-import type { RequestActivity } from "../../model/index.ts";
+import type { RequestActivity } from "../../desktop/contract.ts";
 
 // 与桌面查询共用字段定义。工具、审批、动作、正式消息分别呈现，只有 attempt_id 能核对投递。
 const coverage = new Map([
@@ -15,7 +15,7 @@ const stage = {
 };
 const join = (...parts: (string | undefined | false)[]) => parts.filter(Boolean).join(" · ");
 
-interface EvidenceView {
+export interface EvidenceView {
   note: string;
   runs: {
     title: string;
