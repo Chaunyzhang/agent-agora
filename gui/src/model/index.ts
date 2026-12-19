@@ -25,10 +25,10 @@ export { failureCode } from "./failure.ts";
 export { directoryView } from "./rules/directory.ts";
 export type { DirectoryQuery, DirectoryView } from "./rules/directory.ts";
 export {
-  allContacts, branches, categoryNode, categoryTitle, inCategory, knownCategory, nodeCategory, starredContacts, subtree,
+  allContacts, branches, categoryNode, categoryTitle, contactGroups, knownCategory, nodeCategory, starredContacts, subtree,
   treeGroups,
 } from "./rules/organization.ts";
-export type { Branch, TreeGroup } from "./rules/organization.ts";
+export type { Branch, GroupCounts, TreeGroup } from "./rules/organization.ts";
 export { evidenceView } from "./rules/evidence.ts";
 export type { EvidenceView } from "./rules/evidence.ts";
 export { executing } from "./rules/execution.ts";

@@ -77,13 +77,44 @@ export function categoryTitle(category: string, nodes: readonly OrganizationNode
   return nodes.find(item => item.id === node)?.name ?? "全部联系人";
 }
 
-/** 联系人是否属于这个分类。部门分类包含下级部门的成员。 */
-export function inCategory(item: Pick<Contact, "starred" | "node">, category: string,
-    nodes: readonly OrganizationNode[]): boolean {
-  if (category === starredContacts) return item.starred === true;
-  const node = categoryNode(category);
-  if (node === null) return true;
-  return typeof item.node === "string" && subtree(nodes, node).has(item.node);
+export interface GroupCounts {
+  /** 部门树，按深度优先排开。 */
+  readonly tree: readonly Branch[];
+  /** 每个分类的人数，键为 allContacts、starredContacts 或 nodeCategory(部门编号)。部门人数含下级部门。 */
+  readonly counts: ReadonlyMap<string, number>;
+}
+
+/**
+ * 侧栏的分类和人数。部门树只排一次：先数每个部门的直属成员，再自下而上累加到上级。
+ * 不在部门树里的联系人只计入全部；星标与部门无关，单独计数。
+ */
+export function contactGroups(contacts: Iterable<Pick<Contact, "starred" | "node">>,
+    nodes: readonly OrganizationNode[]): GroupCounts {
+  const tree = branches(nodes);
+  const index = new Map(tree.map((branch, at) => [branch.node.id, at]));
+  const total = tree.map(() => 0);
+  let all = 0;
+  let starred = 0;
+  for (const item of contacts) {
+    all += 1;
+    if (item.starred === true) starred += 1;
+    const at = typeof item.node === "string" ? index.get(item.node) : undefined;
+    if (at !== undefined) total[at]! += 1;
+  }
+  // 深度优先顺序里，部门的上级是它前面最近一个深度小一的部门。倒序累加时下级总先于上级算完。
+  const parent: number[] = [];
+  const path: number[] = [];
+  tree.forEach((branch, at) => {
+    path.length = branch.depth;
+    parent.push(branch.depth > 0 ? path[branch.depth - 1]! : -1);
+    path.push(at);
+  });
+  for (let at = tree.length - 1; at >= 0; at -= 1) {
+    if (parent[at]! >= 0) total[parent[at]!]! += total[at]!;
+  }
+  const counts = new Map<string, number>([[allContacts, all], [starredContacts, starred]]);
+  tree.forEach((branch, at) => counts.set(nodeCategory(branch.node.id), total[at]!));
+  return { tree, counts };
 }
 
 export interface TreeGroup {

@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { allContacts, branches, inCategory, nodeCategory, starredContacts } from "../../model/index.ts";
+import { allContacts, contactGroups, nodeCategory, starredContacts } from "../../model/index.ts";
 import type { createSessions } from "../../model/index.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { dormant } from "../../ui/dormant.ts";
@@ -22,13 +22,10 @@ export const ContactGroups = dormant(function ContactGroups({
   sessions, hidden, category, onCategory,
 }: ContactGroupsProps): ReactElement {
   const { contacts, nodes } = sessions;
-  const count = (id: string): number => {
-    let total = 0;
-    for (const item of contacts.values()) if (inCategory(item, id, nodes)) total += 1;
-    return total;
-  };
+  // 部门树和各分类人数一次算出，不按部门与成员逐对重排部门树。
+  const { tree, counts } = contactGroups(contacts.values(), nodes);
+  const count = (id: string): number => counts.get(id) ?? 0;
   const current = (id: string): "true" | undefined => (category === id ? "true" : undefined);
-  const tree = branches(nodes);
 
   return (
     <section id="groups" className="panel groups" hidden={hidden}>
@@ -38,7 +35,7 @@ export const ContactGroups = dormant(function ContactGroups({
       <button type="button" id="all" aria-current={current(allContacts)} onClick={() => onCategory(allContacts)}>
         <Icon name="book" />
         全部联系人
-        <span>{contacts.size}</span>
+        <span>{count(allContacts)}</span>
       </button>
       <button type="button" id="starred" aria-current={current(starredContacts)}
         onClick={() => onCategory(starredContacts)}>
