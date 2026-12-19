@@ -1,6 +1,6 @@
 // 真实窗口核对皮肤层：皮肤、单页配色、聊天底纹和用户自己的背景图片，都从设置弹出层里的控件操作。
 // 系统文件窗口换成返回本次临时文件的替身，相当于用户在窗口里选好了图片；复制、协议取图和显示都走真实路径。
-const { app, dialog } = require("electron");
+const { app, dialog, ipcMain } = require("electron");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
 const { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
@@ -21,6 +21,52 @@ const asked = [];
 dialog.showOpenDialog = async (...args) => {
   asked.push(args.at(-1));
   return answer;
+};
+
+// 保存回执的时序。主进程照常写入并记下结果，receiptGate 只推迟把回执交回页面，不改写内容。
+const gate = () => {
+  let open;
+  const promise = new Promise(resolve => { open = resolve; });
+  return { promise, open };
+};
+let receiptGate = null;
+const saves = [];
+const waiters = new Set();
+const wake = () => { for (const check of Array.from(waiters)) check(); };
+const handle = ipcMain.handle;
+ipcMain.handle = function(channel, fn) {
+  if (channel !== "appearance-save") return handle.call(this, channel, fn);
+  return handle.call(this, channel, async (...args) => {
+    const entry = { result: undefined, delivered: false };
+    saves.push(entry);
+    entry.result = await fn(...args);
+    wake();
+    if (receiptGate) await receiptGate.promise;
+    entry.delivered = true;
+    wake();
+    return entry.result;
+  });
+};
+// 等到第 n 次保存（从 1 数）满足条件。有界等待，超时报出停在哪一步。
+const saveReached = (n, done, what) => new Promise((resolve, reject) => {
+  const check = () => {
+    if (!done(saves[n - 1])) return;
+    clearTimeout(timer);
+    waiters.delete(check);
+    resolve(saves[n - 1]);
+  };
+  const timer = setTimeout(() => {
+    waiters.delete(check);
+    reject(Error(`未等到第 ${n} 次保存${what}，已发出 ${saves.length} 次`));
+  }, 6000);
+  waiters.add(check);
+  check();
+});
+// 第 n 次保存写完，且主进程确认成功。
+const written = async n => {
+  const { result } = await saveReached(n, entry => entry?.result !== undefined, "写完");
+  assert.ok(result.value, `第 ${n} 次保存失败：${JSON.stringify(result)}`);
+  return result.value;
 };
 
 const base = { joined: true, connected: true, receiving: true, state: "idle", preparing: false,
@@ -46,6 +92,7 @@ exercise(op => {
   writes.push(op);
   throw Error("forbidden");
 }, async ({ win, read, click, until }) => {
+  ipcMain.handle = handle;
   const view = win.webContents;
   const profile = app.getPath("userData");
   const variable = name => read(n => getComputedStyle(document.body).getPropertyValue(n).trim(), name);
@@ -241,6 +288,141 @@ exercise(op => {
   await backdrop(next);
   for (const name of unrelated) assert.ok(readFileSync(join(folder, name)).equals(png), name);
   assert.equal(asked.length, 5);
+
+  // 08：旧保存回执与选图错误。回执只确认已经落盘的数据，不得清掉它之后才出现、仍然有效的选图错误；
+  // 用户关闭提示或选入有效图片后，提示照常消失。两种先后都核对皮肤已保存、无效图片没有替换原背景。
+  const status = () => read(() => document.querySelector(".preferences > small[role='status']").textContent);
+  const banner = () => read(() => {
+    const notice = document.querySelector("#notice");
+    return notice.hidden ? "" : notice.textContent;
+  });
+  const look = () => read(() => ({ theme: document.body.dataset.theme, background: document.body.dataset.background }));
+  // 页面再走一次同一桌面接口的往返。先交回页面的保存回执此时已经处理完。
+  const roundTrip = () => read(async () => {
+    await window.hubdek.readAppearance();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  const processed = async n => {
+    await saveReached(n, entry => entry?.delivered, "交回页面");
+    await roundTrip();
+  };
+  const invalid = async () => {
+    answer = { canceled: false, filePaths: [fake] };
+    await openSettings();
+    await pick();
+    await until(() => document.querySelector(".preferences > small[role='status']").textContent.includes("只支持"));
+  };
+  const observe = async order => {
+    const state = { status: await status(), banner: await banner(), ...(await look()), disk: saved() };
+    console.log(JSON.stringify({ order, ...state }));
+    return state;
+  };
+  // 回执后到：皮肤已经写进磁盘，回执暂扣在主进程；先确认选图错误出现，再放行回执并确认页面已处理。
+  receiptGate = gate();
+  const late = saves.length + 1;
+  await skin("sand");
+  assert.equal((await written(late)).theme, "sand");
+  assert.equal(saved().theme, "sand", "回执后到：皮肤已写进磁盘");
+  await invalid();
+  receiptGate.open();
+  receiptGate = null;
+  await processed(late);
+  const held = await observe("receipt-late");
+  assert.match(held.status, /只支持/, "回执后到：旧回执不得清掉之后出现的选图错误");
+  assert.match(held.banner, /只支持/, "回执后到：窗口顶部的提示仍在");
+  assert.deepEqual([held.theme, held.background, held.disk.theme, held.disk.background], ["sand", next, "sand", next],
+    "回执后到：皮肤已保存，无效图片没有替换原背景");
+  // 用户主动关闭提示：提示消失，外观不变。
+  await click("#notice");
+  await until(() => document.querySelector("#notice").hidden);
+  await openSettings();
+  assert.equal(await status(), "", "关闭后设置里的提示也消失");
+  assert.deepEqual(await look(), { theme: "sand", background: next });
+  // 回执先到：页面处理完回执之后才选无效图片，错误同样保留。
+  const early = saves.length + 1;
+  await skin("dark");
+  await processed(early);
+  assert.equal(saved().theme, "dark", "回执先到：皮肤已写进磁盘");
+  await invalid();
+  await roundTrip();
+  const first = await observe("receipt-first");
+  assert.match(first.status, /只支持/, "回执先到：选图错误保留");
+  assert.match(first.banner, /只支持/);
+  assert.deepEqual([first.theme, first.background, first.disk.theme, first.disk.background], ["dark", next, "dark", next],
+    "回执先到：皮肤已保存，无效图片没有替换原背景");
+  // 成功选入有效图片：提示消失，背景换成新图。
+  answer = { canceled: false, filePaths: [picture] };
+  const replaced = saves.length + 1;
+  await openSettings();
+  await pick();
+  await until(old => /^image-[0-9a-f]{16}$/.test(document.body.dataset.background ?? "") &&
+    document.body.dataset.background !== old, next);
+  const third = await read(() => document.body.dataset.background);
+  await until(() => document.querySelector(".preferences > small[role='status']").textContent === "" &&
+    document.querySelector("#notice").hidden);
+  assert.deepEqual([(await written(replaced)).background, saved().background, saved().theme], [third, third, "dark"]);
+  await backdrop(third);
+  assert.equal(asked.length, 8);
+
+  // 07（第二例）：保存失败只撤回失败的那次改动。恢复写权限后只改间距，失败的皮肤不得被顺带写回，
+  // 卡片、配色和背景编号都保留，原受管图片仍能读取，再次重开后卡片和图片实际显示。
+  await click("#contacts");
+  await until(() => document.body.dataset.entry === "contacts" && document.querySelectorAll("#people .person").length === 2);
+  const cards = saves.length + 1;
+  await choose("appearance-view", "cards");
+  await until(() => document.querySelector("#directory").dataset.view === "cards");
+  await written(cards);
+  const confirmed = saved();
+  assert.deepEqual([confirmed.theme, confirmed.layout, confirmed.pages.contacts.view, confirmed.pages.messages.palette, confirmed.background],
+    ["dark", "standard", "cards", "mist", third]);
+  // 换皮肤时用户目录暂时只读，保存失败。失败回执扣到测试看到新皮肤之后再交回页面。
+  const failed = saves.length + 1;
+  receiptGate = gate();
+  chmodSync(profile, 0o500);
+  try {
+    await skin("sand");
+    await saveReached(failed, entry => entry?.result !== undefined, "写完");
+  } finally {
+    chmodSync(profile, 0o700);
+  }
+  assert.deepEqual(saves[failed - 1].result, { error: "appearance_unsaved" });
+  receiptGate.open();
+  receiptGate = null;
+  await processed(failed);
+  await until(() => document.querySelector(".preferences > small[role='status']").textContent.includes("未能保存"));
+  const reverted = await read(() => ({ theme: document.body.dataset.theme, layout: document.body.dataset.layout,
+    background: document.body.dataset.background, view: document.querySelector("#directory").dataset.view }));
+  console.log(JSON.stringify({ step: "save-failed", reverted, disk: saved() }));
+  assert.deepEqual(reverted, { theme: "dark", layout: "standard", background: third, view: "cards" }, "保存失败只撤回失败的皮肤");
+  assert.deepEqual(saved(), confirmed, "保存失败时磁盘不变");
+  // 恢复写权限后只改间距。
+  const compact = saves.length + 1;
+  await openSettings();
+  await click("[data-testid='appearance-layout-compact']");
+  await until(() => document.body.dataset.layout === "compact");
+  const receipt = await written(compact);
+  console.log(JSON.stringify({ step: "compact", disk: saved() }));
+  assert.deepEqual(saved(), { ...confirmed, layout: "compact" }, "最终只有间距变为紧凑，失败的皮肤没有写回");
+  assert.deepEqual({ version: 2, ...receipt }, { ...confirmed, layout: "compact" });
+  assert.ok(readFileSync(join(folder, `${third}.png`)).equals(png), "原受管图片仍在");
+  assert.equal(await read(src => new Promise(resolve => {
+    const probe = new Image();
+    probe.onload = () => resolve(probe.naturalWidth);
+    probe.onerror = () => resolve(0);
+    probe.src = src;
+  }), `hubdek-media://background/${third}`), 1, "原受管图片仍能读取");
+  const reopened = once(view, "did-finish-load");
+  view.reload();
+  await reopened;
+  await until(() => document.body.dataset.preferences === "ready");
+  await until(() => document.querySelector('.conversation[data-id="c0"]')?.offsetWidth > 0);
+  await click('.conversation[data-id="c0"]');
+  await backdrop(third);
+  await click("#contacts");
+  await until(() => document.body.dataset.entry === "contacts" && document.querySelectorAll("#people .person").length === 2);
+  assert.deepEqual(await read(() => ({ theme: document.body.dataset.theme, layout: document.body.dataset.layout,
+    view: document.querySelector("#directory").dataset.view, cards: document.querySelectorAll("#people .person.card").length })),
+  { theme: "dark", layout: "compact", view: "cards", cards: 2 }, "再次重开后卡片和图片实际显示");
 
   assert.deepEqual(writes, [], "外观操作不应产生任何产品写操作");
   console.log("皮肤、单页配色、聊天底纹和背景图片经设置入口切换：变量正确，只改当前页面，对话不重建，图片按编号提供且页面拿不到路径，重载后保留，产品写操作为零。换图时写偏好失败不删旧图，写好后才回收，无关文件保留。");

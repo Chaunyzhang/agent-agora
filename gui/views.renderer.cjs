@@ -1,12 +1,21 @@
 // 真实窗口核对页面视图。从设置里的本页视图下拉框把通讯录换成卡片视图，再换回列表。
 // 两种视图对同一份联系人显示的名称、状态文字、连接色、悬停说明和星标必须一致；搜索词和筛选不因换视图清空；
 // 只改通讯录页的记录，其他页面和外观选择不变；重载后保留；切换不产生任何产品写操作。
-const { app, ipcMain } = require("electron");
+const { app, dialog, ipcMain } = require("electron");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const exercise = require("./window-fixture.cjs");
+
+// 用户自选的背景图片。系统文件窗口换成返回本次临时图片的替身，复制、回收和取图都走真实路径。
+const scratch = mkdtempSync(join(tmpdir(), "hd-view-pick-"));
+app.once("quit", () => rmSync(scratch, { recursive: true, force: true }));
+const picture = join(scratch, "照片.png");
+writeFileSync(picture, Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010806000000" +
+  "1f15c4890000000d49444154789c6360f8cff0000003010100c9fe92ef0000000049454e44ae426082", "hex"));
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picture] });
 
 // 重载时分别控制外观偏好和联系人谁先到。闸门只推迟主进程的读取和测试后台的回应，不改变返回内容。
 const gate = () => {
@@ -17,15 +26,55 @@ const gate = () => {
 let preferencesGate = null;
 let contactsGate = null;
 let readsDone = 0;
+// 保存：页面每发出一次登记一项，主进程真正写完后记下结果。saveGate 推迟真正的写入，不改写内容。
+let saveGate = null;
+const saves = [];
+const waiters = new Set();
+const wake = () => { for (const check of Array.from(waiters)) check(); };
 const handle = ipcMain.handle;
 ipcMain.handle = function(channel, fn) {
-  if (channel !== "appearance-read") return handle.call(this, channel, fn);
-  return handle.call(this, channel, async (...args) => {
-    if (preferencesGate) await preferencesGate.promise;
-    const result = await fn(...args);
-    readsDone += 1;
-    return result;
-  });
+  if (channel === "appearance-read") {
+    return handle.call(this, channel, async (...args) => {
+      if (preferencesGate) await preferencesGate.promise;
+      const result = await fn(...args);
+      readsDone += 1;
+      return result;
+    });
+  }
+  if (channel === "appearance-save") {
+    return handle.call(this, channel, async (...args) => {
+      const entry = { result: undefined };
+      saves.push(entry);
+      wake();
+      if (saveGate) await saveGate.promise;
+      entry.result = await fn(...args);
+      wake();
+      return entry.result;
+    });
+  }
+  return handle.call(this, channel, fn);
+};
+// 等到第 n 次保存（从 1 数）满足条件。有界等待，超时报出停在哪一步。
+const saveReached = (n, done, what) => new Promise((resolve, reject) => {
+  const check = () => {
+    if (!done(saves[n - 1])) return;
+    clearTimeout(timer);
+    waiters.delete(check);
+    resolve(saves[n - 1]);
+  };
+  const timer = setTimeout(() => {
+    waiters.delete(check);
+    reject(Error(`未等到第 ${n} 次保存${what}，已发出 ${saves.length} 次`));
+  }, 6000);
+  waiters.add(check);
+  check();
+});
+const saveSent = n => saveReached(n, entry => !!entry, "发出");
+// 第 n 次保存写完，且主进程确认成功。保存失败时明确报错。
+const written = async n => {
+  const { result } = await saveReached(n, entry => entry?.result !== undefined, "写完");
+  assert.ok(result.value, `第 ${n} 次保存失败：${JSON.stringify(result)}`);
+  return result.value;
 };
 
 const base = { joined: true, connected: true, receiving: true, state: "idle", preparing: false,
@@ -57,11 +106,10 @@ exercise(async op => {
   ipcMain.handle = handle;
   const view = win.webContents;
   const file = join(app.getPath("userData"), "appearance.json");
+  // 只在确认保存写完之后读文件，此时任何读取错误都是失败。
   const saved = () => JSON.parse(readFileSync(file, "utf8"));
-  const settle = async check => {
-    for (let i = 0; i < 100 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.ok(check(), "等待的条件没有满足：" + String(check));
-  };
+  // 用户在设置里做出的每次改动各对应一次保存。
+  let changes = 0;
   const openSettings = async () => {
     if (!await read(() => document.querySelector("#preferences").matches(":popover-open"))) await click("#settings");
     await until(() => document.querySelector("#preferences").matches(":popover-open"));
@@ -80,6 +128,7 @@ exercise(async op => {
     }, id);
     await until(next => document.querySelector("#directory").dataset.view === next, id);
     await closeSettings();
+    return ++changes;
   };
   // 每位联系人实际显示的内容。只读页面上看得见、读屏读得到的部分。
   const shown = () => read(() => Array.from(document.querySelectorAll("#people .person"), node => {
@@ -127,7 +176,12 @@ exercise(async op => {
   assert.deepEqual(await read(() => Array.from(document.querySelectorAll("[data-testid='appearance-view'] option"),
     option => [option.value, option.textContent])), [["list", "列表"], ["cards", "卡片"], ["tree", "树状"]]);
   await read(() => { window.kept = { people: document.querySelector("#people"), search: document.querySelector("#find-contact") }; });
-  await pickView("cards");
+  // 首次保存：用户目录开始是全空的。扣住主进程的写入，文件出现之前测试照常往下走，不去读文件。
+  assert.equal(existsSync(file), false, "开始时没有偏好文件");
+  saveGate = gate();
+  const first = await pickView("cards");
+  await saveSent(first);
+  assert.equal(existsSync(file), false, "写入放行之前不应出现偏好文件");
 
   const cards = await shown();
   assert.deepEqual(cards, list, "卡片视图与列表视图对同一份数据显示的状态应一致");
@@ -150,9 +204,12 @@ exercise(async op => {
   assert.ok(grid.widths.every(width => width < grid.box / 2), `卡片应小于半个内容区 ${JSON.stringify(grid)}`);
   assert.equal(grid.overflow, false);
 
-  // 只改通讯录页的记录，其他外观选择不变。
-  await settle(() => saved().pages?.contacts?.view === "cards");
+  // 放行首次写入，以这次保存真正完成为同步点，再独立读磁盘比对。只改通讯录页的记录，其他外观选择不变。
+  saveGate.open();
+  saveGate = null;
+  assert.equal((await written(first)).pages.contacts.view, "cards", "首次保存的回执应为卡片");
   const stored = saved();
+  assert.equal(stored.pages.contacts.view, "cards", "磁盘上的首次保存应为卡片");
   assert.equal(stored.pages.messages, undefined, "消息页没有因此产生记录");
   assert.equal(stored.pages.contacts.palette, "skin");
   assert.deepEqual({ theme: await read(() => document.body.dataset.theme), palette: await read(() => document.body.dataset.palette) }, before);
@@ -167,7 +224,7 @@ exercise(async op => {
   // 搜索词和筛选跟着页面走，换视图不清空。
   await search("校");
   await until(() => document.querySelectorAll("#people .person").length === 1);
-  await pickView("list");
+  await written(await pickView("list"));
   assert.equal(await read(() => document.querySelector("#find-contact").value), "校", "换视图后搜索词保留");
   assert.equal(await read(() => document.querySelector("#find-contact") === window.kept.search), true, "搜索框不重建");
   assert.deepEqual((await shown()).map(one => one.id), ["c1"]);
@@ -177,7 +234,7 @@ exercise(async op => {
   assert.deepEqual(await shown(), list, "换回列表后与原先一致");
 
   // 窄窗下卡片排成一列，不出现横向滚动。
-  await pickView("cards");
+  await written(await pickView("cards"));
   win.setContentSize(600, 760);
   await until(() => innerWidth === 600);
   const narrow = await read(() => {
@@ -192,7 +249,7 @@ exercise(async op => {
   // 重载后保留卡片视图，消息页仍是列表。外观偏好和联系人分别读取，到达先后不定：
   // 两种先后都用闸门固定下来，以“偏好已读完”这一明确事实为同步点，再分别核对实际卡片、设置值、联系人状态和产品写操作。
   // 首次失败记录：原测试只等联系人显示就读视图，第一次运行期望 cards 实际 list，之后连续 5 次通过。
-  await settle(() => saved().pages?.contacts?.view === "cards");
+  assert.equal(saved().pages.contacts.view, "cards");
   const reloadWith = async order => {
     const disk = saved().pages.contacts.view;
     const before = readsDone;
@@ -256,6 +313,69 @@ exercise(async op => {
   assert.deepEqual([control.disk, control.final.view, control.final.cards], ["list", "list", 0]);
   assert.notEqual(control.final.display, "grid");
   assert.deepEqual(await shown(), list, "对照：列表显示与最初一致");
+
+  // 07：偏好未读完就改选。读完后只合并用户实际改动的那一项，不得用默认值覆盖已保存的卡片、配色和背景图片。
+  // 先经设置保存暖纸皮肤、卡片视图和自选背景，正常重开确认三项都已恢复。
+  const reload = async () => {
+    const loaded = once(view, "did-finish-load");
+    view.reload();
+    await loaded;
+  };
+  const backdrop = id => until(src => {
+    const image = document.querySelector("#chat > img.backdrop");
+    return !!image && image.getAttribute("src") === src && image.complete && image.naturalWidth === 1;
+  }, `hubdek-media://background/${id}`);
+  // 实际显示：偏好读完后打开一个对话看背景图片，再到通讯录看视图。
+  const displayed = async id => {
+    await until(() => document.body.dataset.preferences === "ready" && document.querySelectorAll(".conversation").length === 4);
+    await click('.conversation[data-id="c0"]');
+    await backdrop(id);
+    await click("#contacts");
+    await until(() => document.body.dataset.entry === "contacts" && document.querySelectorAll("#people .person").length === 4);
+    return read(() => ({ theme: document.body.dataset.theme, view: document.querySelector("#directory").dataset.view,
+      cards: document.querySelectorAll("#people .person.card").length }));
+  };
+  await written(await pickView("cards"));
+  await openSettings();
+  await click("[data-testid='appearance-theme-sand']");
+  await until(() => document.body.dataset.theme === "sand");
+  await written(++changes);
+  await click("[data-testid='appearance-pick-image']");
+  await until(() => /^image-[0-9a-f]{16}$/.test(document.body.dataset.background ?? ""));
+  const image = await read(() => document.body.dataset.background);
+  const kept = await written(++changes);
+  await closeSettings();
+  assert.deepEqual([kept.theme, kept.pages.contacts.view, kept.background], ["sand", "cards", image]);
+  const copy = join(app.getPath("userData"), "backgrounds", `${image}.png`);
+  assert.ok(existsSync(copy), "自选背景已复制进用户目录");
+  await reload();
+  assert.deepEqual(await displayed(image), { theme: "sand", view: "cards", cards: 4 }, "正常重开三项都已恢复");
+  // 重载时联系人先到、偏好后到。读完之前只点深色皮肤，再放行读取。
+  preferencesGate = gate();
+  await reload();
+  await until(() => document.querySelectorAll(".conversation").length === 4);
+  assert.equal(await read(() => document.body.dataset.preferences), "loading");
+  await openSettings();
+  await click("[data-testid='appearance-theme-dark']");
+  await until(() => document.body.dataset.theme === "dark");
+  preferencesGate.open();
+  preferencesGate = null;
+  await until(() => document.body.dataset.preferences === "ready");
+  const merged = await written(++changes);
+  await closeSettings();
+  console.log(JSON.stringify({ step: "loading-change", receipt: merged, disk: saved(), copy: existsSync(copy) }));
+  assert.deepEqual(merged, { ...kept, theme: "dark" }, "保存回执应只改皮肤");
+  assert.deepEqual(saved(), { version: 2, ...kept, theme: "dark" }, "磁盘上应只有皮肤变成深色");
+  assert.ok(existsSync(copy), "原受管背景副本仍在");
+  assert.equal(await read(src => new Promise(resolve => {
+    const probe = new Image();
+    probe.onload = () => resolve(probe.naturalWidth);
+    probe.onerror = () => resolve(0);
+    probe.src = src;
+  }), `hubdek-media://background/${image}`), 1, "原受管图片仍能读取");
+  assert.deepEqual(await displayed(image), { theme: "dark", view: "cards", cards: 4 }, "读完后合并：只有皮肤变了");
+  await reload();
+  assert.deepEqual(await displayed(image), { theme: "dark", view: "cards", cards: 4 }, "再次重开后卡片和图片实际显示");
 
   assert.deepEqual(writes, [], "切换视图不应产生任何产品写操作");
   console.log("通讯录列表与卡片视图经设置入口切换：同一份数据显示的状态一致，搜索词保留，只改本页记录，窄窗不溢出，重载后保留，产品写操作为零。");
