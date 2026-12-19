@@ -3,7 +3,7 @@
 const { app, dialog } = require("electron");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const exercise = require("./window-fixture.cjs");
@@ -201,6 +201,47 @@ exercise(op => {
     return !!image && image.complete && image.naturalWidth === 1;
   });
 
+  // 换图：新偏好写好后才回收旧图。写偏好失败时旧图和旧配置都在，重开窗口仍显示旧图；目录里的无关文件始终保留。
+  const folder = join(profile, "backgrounds");
+  const unrelated = ["image-0123456789abcdef.txt", "notes.txt"];
+  for (const name of unrelated) writeFileSync(join(folder, name), png);
+  const listing = () => readdirSync(folder).sort();
+  const backdrop = expected => until(src => {
+    const image = document.querySelector("#chat > img.backdrop");
+    return !!image && image.getAttribute("src") === src && image.complete && image.naturalWidth === 1;
+  }, `hubdek-media://background/${expected}`);
+  // 写偏好失败：用户目录暂时只读，背景目录本身仍可写。
+  chmodSync(profile, 0o500);
+  try {
+    await openSettings();
+    await pick();
+    await until(() => document.querySelector(".preferences > small[role='status']")?.textContent.includes("未能保存"));
+  } finally {
+    chmodSync(profile, 0o700);
+  }
+  assert.equal(saved().background, id, "写偏好失败时磁盘上仍是旧配置");
+  const staged = listing().filter(name => /^image-[0-9a-f]{16}\.png$/.test(name) && name !== `${id}.png`);
+  assert.equal(staged.length, 1, "新图已暂存");
+  assert.deepEqual(listing(), [...unrelated, `${id}.png`, ...staged].sort(), "写偏好失败时不回收旧图");
+  const again = once(view, "did-finish-load");
+  view.reload();
+  await again;
+  await until(expected => document.body.dataset.background === expected, id);
+  await until(() => document.querySelector('.conversation[data-id="c0"]')?.offsetWidth > 0);
+  await click('.conversation[data-id="c0"]');
+  await backdrop(id);
+  // 写偏好成功：旧图和被取代的暂存图在偏好写好之后回收，新图可读，无关文件保留。
+  await openSettings();
+  await pick();
+  await until(old => /^image-[0-9a-f]{16}$/.test(document.body.dataset.background ?? "") &&
+    document.body.dataset.background !== old, id);
+  const next = await read(() => document.body.dataset.background);
+  await settle(() => saved().background === next);
+  await settle(() => listing().join("|") === [...unrelated, `${next}.png`].sort().join("|"));
+  await backdrop(next);
+  for (const name of unrelated) assert.ok(readFileSync(join(folder, name)).equals(png), name);
+  assert.equal(asked.length, 5);
+
   assert.deepEqual(writes, [], "外观操作不应产生任何产品写操作");
-  console.log("皮肤、单页配色、聊天底纹和背景图片经设置入口切换：变量正确，只改当前页面，对话不重建，图片按编号提供且页面拿不到路径，重载后保留，产品写操作为零。");
+  console.log("皮肤、单页配色、聊天底纹和背景图片经设置入口切换：变量正确，只改当前页面，对话不重建，图片按编号提供且页面拿不到路径，重载后保留，产品写操作为零。换图时写偏好失败不删旧图，写好后才回收，无关文件保留。");
 });

@@ -106,11 +106,15 @@ function appearanceHandler(channel, run) {
     }
   });
 }
-appearanceHandler("appearance-read", appearance.read);
-appearanceHandler("appearance-save", appearance.save);
-
 // 聊天背景图片。系统文件窗口在主进程打开，图片复制进用户目录，页面只拿到编号。
 const backgrounds = backgroundStore(() => app.getPath("userData"));
+appearanceHandler("appearance-read", appearance.read);
+// 新偏好整份写好后，才回收被替换、不再引用的背景图片。写偏好失败时不回收，旧配置仍能显示原图。
+appearanceHandler("appearance-save", async (...args) => {
+  const saved = await appearance.save(...args);
+  await backgrounds.commit(saved.background);
+  return saved;
+});
 ipcMain.handle("appearance-background", async event => {
   if (!local(event)) return { error: "forbidden" };
   const parent = BrowserWindow.fromWebContents(event.sender);

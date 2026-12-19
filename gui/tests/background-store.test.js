@@ -70,17 +70,116 @@ test("只认图片文件头，不看扩展名；超出 8 MB 或不是文件一�
   assert.equal((await store.open(id)).type, "image/jpeg");
 });
 
-test("再选一张时只留新图，旧编号取不到", async t => {
+// 原测试断言“再选一张时只留新图”，选图当时就删旧图。复审 04 指出这会在新偏好写好前删掉旧配置引用的图片。
+// 同一保护（旧编号最终取不到、只留新图）改为在偏好写好、commit 之后核对。
+test("再选一张时先暂存不删旧图；偏好写好并 commit 后才回收旧图，旧编号取不到", async t => {
   const root = temp(t);
   const source = join(root, "a.png");
   writeFileSync(source, png);
-  const store = backgroundStore(() => join(root, "profile"));
+  const profile = join(root, "profile");
+  const store = backgroundStore(() => profile);
   const first = await store.pick(async () => source);
+  await store.commit(first);
   const second = await store.pick(async () => source);
   assert.notEqual(first, second);
+  assert.ok(await store.open(first), "偏好写好前旧图仍可取");
+  assert.deepEqual(readdirSync(join(profile, "backgrounds")).sort(), [`${first}.png`, `${second}.png`].sort());
+  await store.commit(second);
   assert.equal(await store.open(first), null);
   assert.ok(await store.open(second));
-  assert.deepEqual(readdirSync(join(root, "profile", "backgrounds")), [`${second}.png`]);
+  assert.deepEqual(readdirSync(join(profile, "backgrounds")), [`${second}.png`]);
+});
+
+test("取消选择不影响已保存的图片和之后的回收", async t => {
+  const root = temp(t);
+  const source = join(root, "a.png");
+  writeFileSync(source, png);
+  const profile = join(root, "profile");
+  const store = backgroundStore(() => profile);
+  const kept = await store.pick(async () => source);
+  await store.commit(kept);
+  assert.equal(await store.pick(async () => null), null);
+  await store.commit(kept);
+  assert.deepEqual(readdirSync(join(profile, "backgrounds")), [`${kept}.png`]);
+  assert.ok(await store.open(kept));
+});
+
+test("写偏好失败或两次写入之间退出：旧配置仍能取到原图；下次写好偏好后才回收未被引用的暂存图", async t => {
+  const root = temp(t);
+  const source = join(root, "a.png");
+  writeFileSync(source, png);
+  const profile = join(root, "profile");
+  const store = backgroundStore(() => profile);
+  const old = await store.pick(async () => source);
+  await store.commit(old);
+  // 选了新图，但偏好没有写成（写失败或进程在两次写入之间退出），因此没有 commit。
+  const staged = await store.pick(async () => source);
+  assert.ok(await store.open(old), "旧配置引用的图片仍在");
+  assert.ok(await store.open(staged));
+  // 重开：新进程不知道上次暂存过什么，仍按已落盘的偏好显示旧图。
+  const reopened = backgroundStore(() => profile);
+  assert.ok(await reopened.open(old), "重开后旧配置仍能显示原图");
+  // 之后某次偏好写好（例如改了主题，背景仍是旧图），未被引用的暂存图才回收。
+  await reopened.commit(old);
+  assert.ok(await reopened.open(old));
+  assert.equal(await reopened.open(staged), null);
+  assert.deepEqual(readdirSync(join(profile, "backgrounds")), [`${old}.png`]);
+});
+
+test("连续选图：先选的那张写好偏好时，稍后选好、尚未保存的那张保留；后一张写好后回收前一张", async t => {
+  const root = temp(t);
+  const source = join(root, "a.png");
+  writeFileSync(source, png);
+  const profile = join(root, "profile");
+  const store = backgroundStore(() => profile);
+  const old = await store.pick(async () => source);
+  await store.commit(old);
+  const [a, b, c] = [await store.pick(async () => source), await store.pick(async () => source),
+    await store.pick(async () => source)];
+  // 页面按选择先后保存：a 先写好。
+  await store.commit(a);
+  assert.deepEqual(readdirSync(join(profile, "backgrounds")).sort(), [a, b, c].map(id => `${id}.png`).sort());
+  // c 写好时，比它早选的 b 已被取代，一并回收。
+  await store.commit(c);
+  assert.deepEqual(readdirSync(join(profile, "backgrounds")), [`${c}.png`]);
+  // 回收按调用顺序排队：同时提出的两次回收不会让较早的一次删掉较新的图。
+  const d = await store.pick(async () => source);
+  const e = await store.pick(async () => source);
+  await Promise.all([store.commit(d), store.commit(e)]);
+  assert.deepEqual(readdirSync(join(profile, "backgrounds")), [`${e}.png`]);
+});
+
+test("回收只删本模块管理的图片和遗留的临时文件，目录里的其他文件一律保留", async t => {
+  const root = temp(t);
+  const source = join(root, "a.png");
+  writeFileSync(source, png);
+  const profile = join(root, "profile");
+  const folder = join(profile, "backgrounds");
+  mkdirSync(join(folder, "image-1111111111111111.png"), { recursive: true });
+  const unrelated = ["notes.txt", "image-0123456789abcdef.txt", "image-0123456789abcdef.png.bak", "photo.png",
+    "image-0123456789ABCDEF.png", "image-0123456789abcdef.oops.tmp"];
+  for (const name of unrelated) writeFileSync(join(folder, name), png);
+  // 上次进程写到一半留下的临时文件，和一张已不被引用的旧图。
+  const stale = ["image-2222222222222222.0f8fad5b-d9cb-469f-a165-70867728950e.tmp", "image-3333333333333333.webp"];
+  for (const name of stale) writeFileSync(join(folder, name), png);
+  const store = backgroundStore(() => profile);
+  const id = await store.pick(async () => source);
+  await store.commit(id);
+  assert.deepEqual(readdirSync(folder).sort(),
+    [...unrelated, "image-1111111111111111.png", `${id}.png`].sort());
+  // 背景改回内置底纹：不再引用的图片回收，其他文件仍保留。
+  await store.commit("plain");
+  assert.deepEqual(readdirSync(folder).sort(), [...unrelated, "image-1111111111111111.png"].sort());
+  for (const name of unrelated) assert.ok(readFileSync(join(folder, name)).equals(png), name);
+});
+
+test("回收不报错：目录不存在或用户目录无效时什么也不做", async t => {
+  const root = temp(t);
+  for (const directory of [() => join(root, "missing"), () => "", () => "relative-profile", () => undefined]) {
+    await backgroundStore(directory).commit("image-0123456789abcdef");
+  }
+  assert.deepEqual(readdirSync(root), []);
+  assert.equal(existsSync("relative-profile"), false);
 });
 
 test("取图只认编号格式，路径、文件名和其他文件一律取不到", async t => {

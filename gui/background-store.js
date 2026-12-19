@@ -22,8 +22,16 @@ export function isBackgroundId(value) {
   return typeof value === "string" && idPattern.test(value);
 }
 
+// 本模块管理的文件：图片本身和写入中的临时文件。目录里的其他文件一律不动。
+const managedImage = /^(image-[0-9a-f]{16})\.(?:png|jpg|gif|webp)$/;
+const managedDraft = /^(image-[0-9a-f]{16})\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
 // directory 在每次调用时取值，由主进程提供 Electron 的 userData 目录。
 export function backgroundStore(directory) {
+  // 本进程选好、还没确认写进偏好的图片，按选择先后排列。回收时保留，以免连续选图时删掉稍后才保存的那张。
+  const pending = [];
+  // 回收按调用顺序排队，与偏好的保存顺序一致。
+  let tail = Promise.resolve();
   const folder = () => {
     const home = directory();
     if (typeof home !== "string" || !isAbsolute(home)) throw fail("background_unavailable");
@@ -47,22 +55,52 @@ export function backgroundStore(directory) {
     const kind = kinds.find(item => item.test(data));
     if (!kind) throw fail("background_unsupported");
     const id = "image-" + randomBytes(8).toString("hex");
+    // 先登记再写文件，回收看到写入中的临时文件时也会保留。
+    pending.push(id);
     let draft;
     try {
       const target = folder();
       await mkdir(target, { recursive: true, mode: 0o700 });
       draft = join(target, `${id}.${randomUUID()}.tmp`);
       await writeFile(draft, data, { mode: 0o600, flag: "wx" });
+      // 新图只暂存，不删旧图。旧图要等新偏好写好后由 commit 回收，写偏好失败时旧配置仍能显示原图。
       await rename(draft, join(target, `${id}.${kind.ext}`));
-      // 只保留刚选的这一张。旧编号随之失效，页面读到时退回纯色。
-      for (const entry of await readdir(target)) {
-        if (!entry.startsWith(id + ".")) await rm(join(target, entry), { force: true }).catch(() => {});
-      }
     } catch {
       if (draft) await rm(draft, { force: true }).catch(() => {});
+      pending.splice(pending.indexOf(id), 1);
       throw fail("background_unsaved");
     }
     return id;
+  }
+
+  // 偏好写好后调用，saved 是已落盘的背景编号。回收被替换、不再引用的图片：
+  // 保留已保存的这张，以及比它更晚选好、尚未保存的图片；比它早选的暂存图片已被取代，一并回收。
+  // 只删本模块管理的图片和临时文件。回收失败不影响已保存的偏好，留到下次再收。
+  function commit(saved) {
+    const run = tail.then(async () => {
+      const at = pending.indexOf(saved);
+      if (at >= 0) pending.splice(0, at + 1);
+      const keep = new Set([saved, ...pending]);
+      let target;
+      try {
+        target = folder();
+      } catch {
+        return;
+      }
+      let entries;
+      try {
+        entries = await readdir(target, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const owner = (managedImage.exec(entry.name) ?? managedDraft.exec(entry.name))?.[1];
+        if (owner && !keep.has(owner)) await rm(join(target, entry.name), { force: true }).catch(() => {});
+      }
+    });
+    tail = run.catch(() => {});
+    return run;
   }
 
   // 按编号取图。编号格式不符、文件不存在或不是认得的图片时返回空。
@@ -80,5 +118,5 @@ export function backgroundStore(directory) {
     }
   }
 
-  return { pick, open };
+  return { pick, open, commit };
 }
